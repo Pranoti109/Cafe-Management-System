@@ -1,0 +1,98 @@
+# TableServe - QR Table Ordering & Restaurant Management
+
+Customers scan the QR code on their table, browse the menu on their phone and place
+an order. The kitchen sees it live, the waiter handles calls and billing, and the owner
+manages the menu, tables and sales. No app install, no customer login.
+
+**Stack:** Python, Flask, SQLite, Pillow, qrcode. No build step.
+
+## Run it (2 minutes)
+
+```bash
+python -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+python seed_demo.py               # optional: sample menu, 8 tables, 3 orders (prints a table link)
+python app.py                     # http://localhost:5000
+```
+
+Tests: `python -m unittest discover -s tests -v`
+
+### Demo logins (change before going live!)
+
+| Username | Password   | Role                                   |
+|----------|------------|----------------------------------------|
+| `admin`  | `admin123` | Owner: everything                      |
+| `staff`  | `staff123` | Kitchen / waiter: kitchen, floor, bill |
+
+## The flow
+
+```
+CUSTOMER (phone)                      KITCHEN / WAITER                    OWNER (admin)
+----------------                      ----------------                    -------------
+Scan table QR  -> /t/<token>
+Browse menu (search, veg filter)
+Add to cart, add a note
+Place order  ------------------->     /kitchen  new order appears
+                                      (sound alert, 5 s refresh)
+Live status page  <----------------  Start preparing -> Mark ready -> Mark served
+ Received > Preparing > Ready > Served
+Call waiter / Ask bill  ---------->   /floor  table card turns red
+                                      Bill / Pay: merged bill for the table,
+                                      Cash / UPI / Card, print                Dashboard: today's sales,
+                                      Mark paid -> table is free              top dishes, 7-day chart
+                                                                              Menu: items, prices, photos,
+                                                                              sold-out toggle
+                                                                              Tables: add, print QR codes
+                                                                              Orders: history + CSV export
+```
+
+### Pages
+
+| URL | Who | What |
+|-----|-----|------|
+| `/t/<token>` | customer | Menu, cart, call waiter, ask bill (the QR opens this) |
+| `/o/<id>` | customer | Live order status, cancel while still "New" |
+| `/kitchen` | staff, admin | Live order board |
+| `/floor` | staff, admin | Table overview, waiter/bill calls |
+| `/bill/<table>` | staff, admin | Printable bill, take payment |
+| `/admin` | admin | Dashboard |
+| `/admin/menu` | admin | Categories and dishes (photo upload, sold-out toggle) |
+| `/admin/tables` | admin | Tables, QR codes, print sheet |
+| `/admin/orders` | admin | Order history, filters, CSV |
+
+## Set up your real restaurant
+
+1. Log in as `admin`, open **Menu**, add categories and dishes (or delete the demo ones).
+2. Open **Tables**, add your tables, click **Print all QR codes** and stick one on each table.
+3. For QR codes that work on customers' phones, set the public address first, otherwise
+   they point to `localhost`:
+   ```bash
+   export BASE_URL="https://order.yourrestaurant.com"
+   ```
+4. Keep `/kitchen` open on a tablet in the kitchen and click **Enable sound** once.
+
+Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
+`BASE_URL`, `SECRET_KEY`, `DB_PATH`, `UPLOAD_DIR`, `PORT`, `ORDER_LIMIT`.
+
+## Built-in safety
+
+- Prices and totals are calculated on the server from the database. The browser cannot change them.
+- Sold-out or deleted items are rejected at checkout.
+- Each QR token is random, order links are unguessable, and customers only see their own order.
+- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), safe login redirects.
+- Image upload validation and re-encoding, upload size cap, per-table order limit (stops spam).
+- CSV export neutralises spreadsheet-formula text typed by customers.
+
+## Before real deployment
+
+1. Set `SECRET_KEY`, change both demo passwords, set `BASE_URL`.
+2. Run behind HTTPS: `gunicorn -w 3 -b 0.0.0.0:8000 app:app` (nginx/Caddy in front).
+3. Back up `restaurant.db` and the `uploads/` folder regularly.
+4. Restrict the Wi-Fi / network so only the restaurant can open staff pages if you prefer.
+
+## Ideas for later
+
+Online payment (Razorpay/UPI intent), WhatsApp/SMS order updates, Marathi/Hindi menu,
+per-item customisation (spice level, add-ons), discounts/coupons, inventory,
+multi-branch support, staff accounts management screen.

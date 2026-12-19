@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ table.name }} menu{% endblock %}
+{% block bodyattrs %}data-token="{{ table.token }}" data-tax="{{ TAX_PERCENT }}" class="cust"{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
+{% block content %}
+<div class="mhead">
+  <div>
+    <h1>{{ RESTAURANT_NAME }}</h1>
+    <span class="chip">{{ table.name }}</span>
+  </div>
+  <div class="mact">
+    <button type="button" class="btn ghost sm" id="callWaiter">🔔 Call waiter</button>
+    <button type="button" class="btn ghost sm" id="callBill">🧾 Ask bill</button>
+  </div>
+</div>
+
+<div class="tools">
+  <input id="search" type="search" placeholder="Search dishes…" aria-label="Search dishes">
+  <label class="vegtoggle"><input type="checkbox" id="vegOnly"> <span class="vd veg"></span> Veg only</label>
+</div>
+
+{% if grouped %}
+<nav class="cats" id="cats">
+  {% for c, its in grouped %}<a href="#cat{{ c.id }}">{{ c.emoji }} {{ c.name }}</a>{% endfor %}
+</nav>
+
+{% for c, its in grouped %}
+<section class="cat" id="cat{{ c.id }}">
+  <h2>{{ c.emoji }} {{ c.name }}</h2>
+  {% for i in its %}
+  <article class="item{{ ' off' if not i.available }}" id="item{{ i.id }}" data-id="{{ i.id }}"
+           data-name="{{ i.name }}" data-price="{{ i.price }}" data-veg="{{ i.veg }}"
+           data-search="{{ (i.name ~ ' ' ~ i.description)|lower }}">
+    <div class="info">
+      <div class="nm"><span class="vd {{ 'veg' if i.veg else 'nonveg' }}" title="{{ 'Veg' if i.veg else 'Non-veg' }}"></span>{{ i.name }}</div>
+      {% if i.description %}<p class="desc">{{ i.description }}</p>{% endif %}
+      <div class="price">{{ i.price|inr }}</div>
+    </div>
+    <div class="pic">
+      {% if i.image %}<img loading="lazy" src="{{ url_for('uploaded', filename=i.image) }}" alt="{{ i.name }}">
+      {% else %}<div class="ph">{{ c.emoji }}</div>{% endif %}
+      {% if i.available %}
+        <button type="button" class="add" data-act="add">ADD</button>
+        <div class="stepper" hidden>
+          <button type="button" data-act="minus" aria-label="Remove one">−</button>
+          <b class="q">1</b>
+          <button type="button" data-act="plus" aria-label="Add one">+</button>
+        </div>
+      {% else %}<div class="soldout">Sold out</div>{% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endfor %}
+<p id="noMatch" class="muted center" hidden>No dishes match your search.</p>
+{% else %}
+<div class="card center"><p>The menu is being updated. Please ask the staff.</p></div>
+{% endif %}
+
+<div class="cartbar" id="cartBar" hidden>
+  <button type="button" id="openCart"><span id="cartCount">0</span> items · <b id="cartTotal">₹0</b><span class="go">View cart ›</span></button>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheetbox" role="dialog" aria-label="Your cart">
+    <div class="sheethead"><h2>Your order · {{ table.name }}</h2><button type="button" class="x" id="closeCart" aria-label="Close">✕</button></div>
+    <div id="cartLines"></div>
+    <div class="sums">
+      <div><span>Subtotal</span><b id="sSub">₹0</b></div>
+      <div><span>GST ({{ TAX_PERCENT }}%)</span><b id="sTax">₹0</b></div>
+      <div class="grand"><span>Total</span><b id="sTotal">₹0</b></div>
+    </div>
+    <label>Your name (optional)<input id="custName" maxlength="60" placeholder="So the waiter knows it's you"></label>
+    <label>Note for the kitchen (optional)<textarea id="custNote" rows="2" maxlength="300" placeholder="Less spicy, no onion…"></textarea></label>
+    <div id="cartErr" class="flash error" hidden></div>
+    <button type="button" class="btn big full" id="placeOrder">Place order</button>
+    <p class="muted small center">Pay at the table when you finish. Prices are confirmed by the restaurant.</p>
+    <div id="myOrders" class="myorders" hidden><h3>Your earlier orders</h3><ul id="myOrdersList"></ul></div>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/menu.js') }}"></script>{% endblock %}

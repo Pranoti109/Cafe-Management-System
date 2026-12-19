@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR codes · {{ RESTAURANT_NAME }}</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#fff;color:#111}
+  .bar{margin-bottom:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+  .card{border:2px dashed #999;border-radius:16px;padding:18px;text-align:center;break-inside:avoid}
+  .card h1{margin:0;font-size:1.3rem}.card h2{margin:.2em 0 .4em;font-size:2rem}
+  .card img{width:100%;max-width:230px}.card p{margin:.4em 0 0;font-weight:600}
+  @media print{.bar{display:none}body{padding:0}}
+</style></head>
+<body>
+<div class="bar"><button onclick="window.print()">🖨 Print</button> &nbsp;<a href="{{ url_for('admin_tables') }}">← Back</a></div>
+<div class="grid">
+  {% for t in tables %}
+  <div class="card">
+    <h1>{{ RESTAURANT_NAME }}</h1>
+    <h2>{{ t.name }}</h2>
+    <img src="{{ url_for('admin_qr', tid=t.id) }}" alt="QR">
+    <p>📱 Scan to see the menu &amp; order</p>
+  </div>
+  {% endfor %}
+</div>
+</body></html>

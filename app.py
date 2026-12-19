@@ -1,0 +1,794 @@
+"""TableServe - QR table ordering + restaurant management (Flask + SQLite).
+
+Customer : scans the QR on the table -> menu -> cart -> order -> live status
+Kitchen  : live order board, moves orders placed -> preparing -> ready -> served
+Floor    : tables, waiter / bill calls, billing and payment
+Admin    : menu, tables + printable QR codes, order history, sales dashboard
+"""
+import csv
+import io
+import os
+import secrets
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import wraps
+
+import qrcode
+from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
+                   render_template, request, send_file, send_from_directory,
+                   session, url_for)
+from PIL import Image, ImageOps
+from werkzeug.security import check_password_hash, generate_password_hash
+
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "restaurant.db"))
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR", os.path.join(BASE_DIR, "uploads"))
+RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Mishti")
+TAX_PERCENT = Decimal(os.environ.get("TAX_PERCENT", "5"))  # GST %
+ORDER_LIMIT = int(os.environ.get("ORDER_LIMIT", "20"))      # orders / table / hour
+BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")       # used inside QR codes
+IST = timezone(timedelta(hours=5, minutes=30))
+
+Image.MAX_IMAGE_PIXELS = 50_000_000
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# order lifecycle ----------------------------------------------------------
+STATUS_LABEL = {
+    "placed": "New order", "preparing": "Preparing", "ready": "Ready to serve",
+    "served": "Served", "cancelled": "Cancelled",
+}
+CUSTOMER_LABEL = {
+    "placed": "Order received", "preparing": "Being prepared", "ready": "Ready!",
+    "served": "Served", "cancelled": "Cancelled",
+}
+NEXT_STATUS = {"placed": "preparing", "preparing": "ready", "ready": "served"}
+NEXT_LABEL = {"placed": "Start preparing", "preparing": "Mark ready", "ready": "Mark served"}
+FLOW = ["placed", "preparing", "ready", "served"]
+ACTIVE = ("placed", "preparing", "ready")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','staff')));
+CREATE TABLE IF NOT EXISTS categories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🍽️',
+  sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER NOT NULL REFERENCES categories(id),
+  name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL,
+  veg INTEGER NOT NULL DEFAULT 1, available INTEGER NOT NULL DEFAULT 1,
+  image TEXT, sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tables (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL, number INTEGER NOT NULL,
+  table_id INTEGER NOT NULL REFERENCES tables(id), customer_name TEXT, note TEXT,
+  status TEXT NOT NULL DEFAULT 'placed', payment_status TEXT NOT NULL DEFAULT 'unpaid',
+  payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT);
+CREATE TABLE IF NOT EXISTS order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id),
+  item_id INTEGER, name TEXT NOT NULL, price INTEGER NOT NULL, qty INTEGER NOT NULL, veg INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL REFERENCES tables(id),
+  kind TEXT NOT NULL CHECK (kind IN ('waiter','bill')), status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_o_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_o_table ON orders(table_id, payment_status);
+CREATE INDEX IF NOT EXISTS idx_o_created ON orders(created_at);
+CREATE INDEX IF NOT EXISTS idx_oi_order ON order_items(order_id);
+"""
+
+DEFAULT_USERS = [
+    ("admin", "admin123", "Owner", "admin"),
+    ("staff", "staff123", "Kitchen / Waiter", "staff"),
+]
+
+
+# ---------------------------------------------------------------- database
+def now():
+    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(_exc):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    db = sqlite3.connect(DB_PATH)
+    db.executescript(SCHEMA)
+    if db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        for u, p, n, r in DEFAULT_USERS:
+            db.execute("INSERT INTO users (username,password_hash,full_name,role) VALUES (?,?,?,?)",
+                       (u, generate_password_hash(p), n, r))
+    db.commit()
+    db.close()
+
+
+init_db()
+
+
+# ----------------------------------------------------------------- helpers
+def csrf_token():
+    if "_csrf" not in session:
+        session["_csrf"] = secrets.token_hex(16)
+    return session["_csrf"]
+
+
+@app.before_request
+def csrf_protect():
+    if request.method == "POST":
+        sent = request.form.get("_csrf") or request.headers.get("X-CSRF-Token", "")
+        good = session.get("_csrf", "")
+        if not sent or not good or not secrets.compare_digest(sent.encode(), good.encode()):
+            if request.headers.get("X-CSRF-Token") is not None or request.is_json:
+                return jsonify(ok=False, error="Session expired. Please refresh the page."), 400
+            abort(400, "Invalid or missing form token. Please go back, refresh and retry.")
+
+
+@app.context_processor
+def inject_globals():
+    return {
+        "csrf_token": csrf_token, "RESTAURANT_NAME": RESTAURANT_NAME,
+        "TAX_PERCENT": TAX_PERCENT.normalize(), "STATUS_LABEL": STATUS_LABEL,
+        "CUSTOMER_LABEL": CUSTOMER_LABEL, "NEXT_LABEL": NEXT_LABEL,
+        "FLOW": FLOW, "me": session.get("full_name"), "role": session.get("role"),
+    }
+
+
+def money(p):
+    p = int(p or 0)
+    return f"₹{p // 100:,}" if p % 100 == 0 else f"₹{p / 100:,.2f}"
+
+
+app.jinja_env.filters["inr"] = money
+
+
+@app.template_filter("ago")
+def ago(ts):
+    try:
+        t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+    except (TypeError, ValueError):
+        return ""
+    mins = int((datetime.now(IST) - t).total_seconds() // 60)
+    if mins < 1:
+        return "just now"
+    return f"{mins} min ago" if mins < 60 else f"{mins // 60}h {mins % 60}m ago"
+
+
+@app.template_filter("mins")
+def mins_since(ts):
+    try:
+        t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+        return int((datetime.now(IST) - t).total_seconds() // 60)
+    except (TypeError, ValueError):
+        return 0
+
+
+@app.template_filter("when")
+def when(ts):
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").strftime("%d %b %Y, %I:%M %p")
+    except (TypeError, ValueError):
+        return ts or ""
+
+
+def parse_price(text):
+    try:
+        d = Decimal(str(text).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not d.is_finite() or d <= 0 or d > 100000:
+        return None
+    return int((d * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def calc_tax(subtotal):
+    return int((Decimal(subtotal) * TAX_PERCENT / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def save_photo(fs):
+    try:
+        img = ImageOps.exif_transpose(Image.open(fs.stream)).convert("RGB")
+    except Exception:
+        raise ValueError("That file is not a valid image (use JPG or PNG).")
+    img.thumbnail((900, 900))
+    name = f"{secrets.token_hex(10)}.jpg"
+    img.save(os.path.join(UPLOAD_DIR, name), "JPEG", quality=82, optimize=True)
+    return name
+
+
+_hits = {}
+
+
+def rate_limited(key):
+    t = time.time()
+    recent = [x for x in _hits.get(key, []) if t - x < 3600]
+    if len(recent) >= ORDER_LIMIT:
+        _hits[key] = recent
+        return True
+    recent.append(t)
+    _hits[key] = recent
+    return False
+
+
+def login_required(*roles):
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if "uid" not in session:
+                return redirect(url_for("login", next=request.path))
+            if roles and session.get("role") not in roles:
+                abort(403)
+            return fn(*a, **kw)
+        return wrapper
+    return deco
+
+
+def get_table(token):
+    t = get_db().execute("SELECT * FROM tables WHERE token=? AND active=1", (token,)).fetchone()
+    if not t:
+        abort(404, "This table QR code is not valid. Please ask the staff for help.")
+    return t
+
+
+def order_by_pid(pid):
+    o = get_db().execute(
+        "SELECT o.*, t.name AS table_name FROM orders o JOIN tables t ON t.id=o.table_id "
+        "WHERE o.public_id=?", (pid,)).fetchone()
+    if not o:
+        abort(404, "Order not found.")
+    return o
+
+
+def items_for(order_ids):
+    if not order_ids:
+        return {}
+    q = ",".join("?" * len(order_ids))
+    out = {}
+    for r in get_db().execute(
+            f"SELECT * FROM order_items WHERE order_id IN ({q}) ORDER BY id", list(order_ids)):
+        out.setdefault(r["order_id"], []).append(r)
+    return out
+
+
+def safe_back(default="kitchen"):
+    return url_for("floor" if request.form.get("back") == "floor" else default)
+
+
+# -------------------------------------------------------------- customer
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/t/<token>")
+def menu(token):
+    table = get_table(token)
+    db = get_db()
+    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
+    items = db.execute("SELECT * FROM items ORDER BY sort, name").fetchall()
+    grouped = []
+    for c in cats:
+        its = [i for i in items if i["category_id"] == c["id"]]
+        if its:
+            grouped.append((c, its))
+    return render_template("menu.html", table=table, grouped=grouped)
+
+
+@app.route("/t/<token>/order", methods=["POST"])
+def place_order(token):
+    table = get_table(token)
+    data = request.get_json(silent=True) or {}
+    raw = data.get("items")
+    if not isinstance(raw, list) or not raw or len(raw) > 40:
+        return jsonify(ok=False, error="Your cart is empty."), 400
+
+    wanted = {}
+    for line in raw:
+        try:
+            iid, qty = int(line["id"]), int(line["qty"])
+        except (KeyError, TypeError, ValueError):
+            return jsonify(ok=False, error="Invalid cart. Please refresh and try again."), 400
+        if not 1 <= qty <= 20:
+            return jsonify(ok=False, error="Quantity must be between 1 and 20."), 400
+        wanted[iid] = min(20, wanted.get(iid, 0) + qty)
+
+    db = get_db()
+    q = ",".join("?" * len(wanted))
+    rows = {r["id"]: r for r in db.execute(f"SELECT * FROM items WHERE id IN ({q})", list(wanted))}
+    missing = [i for i in wanted if i not in rows]
+    gone = [rows[i]["name"] for i in wanted if i in rows and not rows[i]["available"]]
+    if missing or gone:
+        msg = "Sorry, not available right now: " + ", ".join(gone) if gone else \
+            "Some items were removed from the menu. Please refresh."
+        return jsonify(ok=False, error=msg), 409
+
+    if rate_limited(f"table{table['id']}"):
+        return jsonify(ok=False, error="Too many orders from this table. Please call the staff."), 429
+
+    name = str(data.get("name") or "").strip()[:60]
+    note = str(data.get("note") or "").strip()[:300]
+    subtotal = sum(rows[i]["price"] * n for i, n in wanted.items())   # prices come from DB only
+    tax = calc_tax(subtotal)
+    ts, pid = now(), secrets.token_urlsafe(9)
+    cur = db.execute(
+        "INSERT INTO orders (public_id, number, table_id, customer_name, note, status, payment_status,"
+        " subtotal, tax, total, created_at, updated_at) VALUES (?, "
+        "(SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE substr(created_at,1,10)=?),"
+        " ?,?,?, 'placed','unpaid', ?,?,?,?,?)",
+        (pid, ts[:10], table["id"], name, note, subtotal, tax, subtotal + tax, ts, ts))
+    for i, n in wanted.items():
+        r = rows[i]
+        db.execute("INSERT INTO order_items (order_id,item_id,name,price,qty,veg) VALUES (?,?,?,?,?,?)",
+                   (cur.lastrowid, i, r["name"], r["price"], n, r["veg"]))
+    number = db.execute("SELECT number FROM orders WHERE id=?", (cur.lastrowid,)).fetchone()[0]
+    db.commit()
+    return jsonify(ok=True, pid=pid, number=number, url=url_for("order_status", pid=pid))
+
+
+@app.route("/t/<token>/call", methods=["POST"])
+def call_staff(token):
+    table = get_table(token)
+    kind = (request.get_json(silent=True) or {}).get("kind")
+    if kind not in ("waiter", "bill"):
+        return jsonify(ok=False, error="Unknown request."), 400
+    db = get_db()
+    if not db.execute("SELECT 1 FROM calls WHERE table_id=? AND kind=? AND status='open'",
+                      (table["id"], kind)).fetchone():
+        db.execute("INSERT INTO calls (table_id, kind, created_at) VALUES (?,?,?)",
+                   (table["id"], kind, now()))
+        db.commit()
+    return jsonify(ok=True, message="Waiter is on the way." if kind == "waiter"
+                   else "We'll bring the bill shortly.")
+
+
+@app.route("/o/<pid>")
+def order_status(pid):
+    o = order_by_pid(pid)
+    t = get_db().execute("SELECT token FROM tables WHERE id=?", (o["table_id"],)).fetchone()
+    return render_template("order_status.html", o=o, lines=items_for([o["id"]]).get(o["id"], []),
+                           token=t["token"])
+
+
+@app.route("/o/<pid>/json")
+def order_json(pid):
+    o = order_by_pid(pid)
+    return jsonify(status=o["status"], label=CUSTOMER_LABEL[o["status"]], paid=o["payment_status"] == "paid")
+
+
+@app.route("/o/<pid>/cancel", methods=["POST"])
+def order_cancel(pid):
+    o = order_by_pid(pid)
+    if o["status"] != "placed":
+        flash("The kitchen has already started this order, so it can't be cancelled here. "
+              "Please ask the staff.", "error")
+    else:
+        db = get_db()
+        db.execute("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", (now(), o["id"]))
+        db.commit()
+        flash("Order cancelled.", "ok")
+    return redirect(url_for("order_status", pid=pid))
+
+
+@app.route("/uploads/<path:filename>")
+def uploaded(filename):
+    return send_from_directory(UPLOAD_DIR, filename, max_age=86400)
+
+
+# ----------------------------------------------------------------- staff
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        user = get_db().execute("SELECT * FROM users WHERE username=?",
+                                (request.form.get("username", "").strip(),)).fetchone()
+        if user and check_password_hash(user["password_hash"], request.form.get("password", "")):
+            session.clear()
+            session.update(uid=user["id"], full_name=user["full_name"], role=user["role"])
+            nxt = request.args.get("next", "")
+            if not nxt.startswith("/") or nxt.startswith("//"):
+                nxt = url_for("admin_home" if user["role"] == "admin" else "kitchen")
+            return redirect(nxt)
+        flash("Wrong username or password.", "error")
+        return render_template("login.html"), 401
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("index"))
+
+
+def active_orders():
+    db = get_db()
+    orders = db.execute(
+        "SELECT o.*, t.name AS table_name FROM orders o JOIN tables t ON t.id=o.table_id "
+        "WHERE o.status IN ('placed','preparing','ready') ORDER BY o.id").fetchall()
+    return orders, items_for([o["id"] for o in orders])
+
+
+@app.route("/kitchen")
+@login_required()
+def kitchen():
+    orders, lines = active_orders()
+    return render_template("kitchen.html", orders=orders, lines=lines)
+
+
+@app.route("/kitchen/feed")
+@login_required()
+def kitchen_feed():
+    orders, lines = active_orders()
+    return render_template("_kitchen_orders.html", orders=orders, lines=lines, back="kitchen")
+
+
+@app.route("/order/<int:oid>/status", methods=["POST"])
+@login_required()
+def set_status(oid):
+    db = get_db()
+    o = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    if not o:
+        abort(404)
+    new = request.form.get("status", "")
+    ok = NEXT_STATUS.get(o["status"]) == new or (new == "cancelled" and o["status"] in ("placed", "preparing"))
+    if not ok:
+        flash("That change is not allowed for this order.", "error")
+    else:
+        db.execute("UPDATE orders SET status=?, updated_at=? WHERE id=?", (new, now(), oid))
+        db.commit()
+    return redirect(safe_back())
+
+
+def floor_data():
+    db = get_db()
+    tables = db.execute("SELECT * FROM tables WHERE active=1 ORDER BY id").fetchall()
+    open_by = {r["table_id"]: r for r in db.execute(
+        "SELECT table_id, COUNT(*) n, SUM(total) amt FROM orders "
+        "WHERE payment_status='unpaid' AND status!='cancelled' GROUP BY table_id")}
+    calls = {}
+    for c in db.execute("SELECT * FROM calls WHERE status='open' ORDER BY id"):
+        calls.setdefault(c["table_id"], []).append(c)
+    return tables, open_by, calls
+
+
+@app.route("/floor")
+@login_required()
+def floor():
+    tables, open_by, calls = floor_data()
+    return render_template("floor.html", tables=tables, open_by=open_by, calls=calls)
+
+
+@app.route("/floor/feed")
+@login_required()
+def floor_feed():
+    tables, open_by, calls = floor_data()
+    return render_template("_floor_tables.html", tables=tables, open_by=open_by, calls=calls)
+
+
+@app.route("/call/<int:cid>/done", methods=["POST"])
+@login_required()
+def call_done(cid):
+    db = get_db()
+    db.execute("UPDATE calls SET status='done' WHERE id=?", (cid,))
+    db.commit()
+    return redirect(url_for("floor"))
+
+
+def unpaid_orders(table_id):
+    return get_db().execute(
+        "SELECT * FROM orders WHERE table_id=? AND payment_status='unpaid' AND status!='cancelled' ORDER BY id",
+        (table_id,)).fetchall()
+
+
+@app.route("/bill/<int:table_id>")
+@login_required()
+def bill(table_id):
+    table = get_db().execute("SELECT * FROM tables WHERE id=?", (table_id,)).fetchone()
+    if not table:
+        abort(404)
+    orders = unpaid_orders(table_id)
+    lines = items_for([o["id"] for o in orders])
+    merged = {}
+    for o in orders:
+        for l in lines.get(o["id"], []):
+            k = (l["name"], l["price"])
+            merged[k] = merged.get(k, 0) + l["qty"]
+    rows = [(n, p, q) for (n, p), q in merged.items()]
+    totals = {"subtotal": sum(o["subtotal"] for o in orders), "tax": sum(o["tax"] for o in orders),
+              "total": sum(o["total"] for o in orders)}
+    pending = [o for o in orders if o["status"] != "served"]
+    return render_template("bill.html", table=table, orders=orders, rows=rows, totals=totals,
+                           pending=pending, printed_at=now())
+
+
+@app.route("/bill/<int:table_id>/pay", methods=["POST"])
+@login_required()
+def bill_pay(table_id):
+    method = request.form.get("method", "")
+    if method not in ("cash", "upi", "card"):
+        abort(400, "Choose a payment method.")
+    db = get_db()
+    orders = unpaid_orders(table_id)
+    if not orders:
+        flash("Nothing to pay for this table.", "error")
+        return redirect(url_for("floor"))
+    ts = now()
+    db.execute("UPDATE orders SET payment_status='paid', payment_method=?, paid_at=? "
+               "WHERE table_id=? AND payment_status='unpaid' AND status!='cancelled'",
+               (method, ts, table_id))
+    db.execute("UPDATE calls SET status='done' WHERE table_id=? AND kind='bill'", (table_id,))
+    db.commit()
+    flash(f"Payment received ({method.upper()}) - {money(sum(o['total'] for o in orders))}.", "ok")
+    return redirect(url_for("floor"))
+
+
+# ----------------------------------------------------------------- admin
+@app.route("/admin")
+@login_required("admin")
+def admin_home():
+    db = get_db()
+    today = now()[:10]
+    one = lambda sql, *a: db.execute(sql, a).fetchone()[0]
+    stats = {
+        "orders": one("SELECT COUNT(*) FROM orders WHERE substr(created_at,1,10)=? AND status!='cancelled'", today),
+        "revenue": one("SELECT COALESCE(SUM(total),0) FROM orders WHERE substr(paid_at,1,10)=? AND payment_status='paid'", today),
+        "unpaid": one("SELECT COALESCE(SUM(total),0) FROM orders WHERE payment_status='unpaid' AND status!='cancelled'"),
+        "active": one("SELECT COUNT(*) FROM orders WHERE status IN ('placed','preparing','ready')"),
+    }
+    top = db.execute(
+        "SELECT oi.name, SUM(oi.qty) q, SUM(oi.qty*oi.price) amt FROM order_items oi "
+        "JOIN orders o ON o.id=oi.order_id WHERE substr(o.created_at,1,10)>=? AND o.status!='cancelled' "
+        "GROUP BY oi.name ORDER BY q DESC LIMIT 6",
+        ((datetime.now(IST) - timedelta(days=6)).strftime("%Y-%m-%d"),)).fetchall()
+    days = []
+    for n in range(6, -1, -1):
+        d = (datetime.now(IST) - timedelta(days=n)).strftime("%Y-%m-%d")
+        rev = one("SELECT COALESCE(SUM(total),0) FROM orders WHERE substr(paid_at,1,10)=? AND payment_status='paid'", d)
+        days.append((d[5:], rev))
+    peak = max([r for _, r in days] + [1])
+    return render_template("admin_home.html", stats=stats, top=top, days=days, peak=peak)
+
+
+@app.route("/admin/menu")
+@login_required("admin")
+def admin_menu():
+    db = get_db()
+    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
+    items = db.execute("SELECT * FROM items ORDER BY sort, name").fetchall()
+    return render_template("admin_menu.html", cats=cats, items=items)
+
+
+@app.route("/admin/category", methods=["POST"])
+@login_required("admin")
+def admin_category():
+    db = get_db()
+    action, cid = request.form.get("action"), request.form.get("id")
+    name = request.form.get("name", "").strip()[:40]
+    emoji = request.form.get("emoji", "").strip()[:4] or "🍽️"
+    if action == "add":
+        if not name:
+            flash("Category name is required.", "error")
+        else:
+            db.execute("INSERT INTO categories (name, emoji, sort) VALUES (?,?,"
+                       "(SELECT COALESCE(MAX(sort),0)+1 FROM categories))", (name, emoji))
+            flash("Category added.", "ok")
+    elif action == "rename" and cid and name:
+        db.execute("UPDATE categories SET name=?, emoji=? WHERE id=?", (name, emoji, cid))
+        flash("Category updated.", "ok")
+    elif action == "delete" and cid:
+        if db.execute("SELECT 1 FROM items WHERE category_id=?", (cid,)).fetchone():
+            flash("Move or delete the items in this category first.", "error")
+        else:
+            db.execute("DELETE FROM categories WHERE id=?", (cid,))
+            flash("Category deleted.", "ok")
+    db.commit()
+    return redirect(url_for("admin_menu"))
+
+
+def read_item_form(existing=None):
+    f = request.form
+    errors, data = [], {}
+    data["name"] = f.get("name", "").strip()[:80]
+    data["description"] = f.get("description", "").strip()[:300]
+    data["price"] = parse_price(f.get("price", ""))
+    data["veg"] = 1 if f.get("veg") == "1" else 0
+    data["available"] = 1 if f.get("available") == "1" else 0
+    cat = get_db().execute("SELECT id FROM categories WHERE id=?", (f.get("category_id"),)).fetchone()
+    data["category_id"] = cat["id"] if cat else None
+    if not data["name"]:
+        errors.append("Item name is required.")
+    if data["price"] is None:
+        errors.append("Enter a valid price (for example 149 or 149.50).")
+    if data["category_id"] is None:
+        errors.append("Choose a category (add one first if the list is empty).")
+    data["image"] = existing["image"] if existing else None
+    photo = request.files.get("photo")
+    if photo and photo.filename and not errors:
+        try:
+            data["image"] = save_photo(photo)
+        except ValueError as exc:
+            errors.append(str(exc))
+    return data, errors
+
+
+@app.route("/admin/item/new", methods=["GET", "POST"])
+@app.route("/admin/item/<int:iid>/edit", methods=["GET", "POST"])
+@login_required("admin")
+def admin_item(iid=None):
+    db = get_db()
+    item = None
+    if iid is not None:
+        item = db.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
+        if not item:
+            abort(404)
+    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
+    if request.method == "POST":
+        data, errors = read_item_form(item)
+        if errors:
+            for e in errors:
+                flash(e, "error")
+            return render_template("admin_item.html", item=request.form, cats=cats, iid=iid, price_text=request.form.get("price", "")), 400
+        if item:
+            db.execute("UPDATE items SET category_id=?, name=?, description=?, price=?, veg=?, available=?, image=? "
+                       "WHERE id=?", (data["category_id"], data["name"], data["description"], data["price"],
+                                      data["veg"], data["available"], data["image"], iid))
+        else:
+            db.execute("INSERT INTO items (category_id,name,description,price,veg,available,image) VALUES (?,?,?,?,?,?,?)",
+                       (data["category_id"], data["name"], data["description"], data["price"],
+                        data["veg"], data["available"], data["image"]))
+        db.commit()
+        flash("Item saved.", "ok")
+        return redirect(url_for("admin_menu"))
+    defaults = item or {"name": "", "description": "", "veg": 1, "available": 1, "category_id": None}
+    price_text = f"{item['price'] / 100:g}" if item else ""
+    return render_template("admin_item.html", item=defaults, cats=cats, iid=iid, price_text=price_text)
+
+
+@app.route("/admin/item/<int:iid>/toggle", methods=["POST"])
+@login_required("admin")
+def admin_item_toggle(iid):
+    db = get_db()
+    db.execute("UPDATE items SET available = 1 - available WHERE id=?", (iid,))
+    db.commit()
+    return redirect(url_for("admin_menu") + f"#i{iid}")
+
+
+@app.route("/admin/item/<int:iid>/delete", methods=["POST"])
+@login_required("admin")
+def admin_item_delete(iid):
+    db = get_db()
+    db.execute("DELETE FROM items WHERE id=?", (iid,))   # order history keeps its own name/price copy
+    db.commit()
+    flash("Item deleted.", "ok")
+    return redirect(url_for("admin_menu"))
+
+
+def table_url(token):
+    return f"{BASE_URL or request.url_root.rstrip('/')}/t/{token}"
+
+
+@app.route("/admin/tables", methods=["GET", "POST"])
+@login_required("admin")
+def admin_tables():
+    db = get_db()
+    if request.method == "POST":
+        action, tid = request.form.get("action"), request.form.get("id")
+        if action == "add":
+            name = request.form.get("name", "").strip()[:30]
+            if name:
+                db.execute("INSERT INTO tables (name, token) VALUES (?,?)", (name, secrets.token_hex(5)))
+                flash("Table added.", "ok")
+            else:
+                flash("Table name is required.", "error")
+        elif action == "toggle" and tid:
+            db.execute("UPDATE tables SET active = 1 - active WHERE id=?", (tid,))
+        elif action == "delete" and tid:
+            if db.execute("SELECT 1 FROM orders WHERE table_id=?", (tid,)).fetchone():
+                flash("This table has order history, so it can't be deleted. Deactivate it instead.", "error")
+            else:
+                db.execute("DELETE FROM calls WHERE table_id=?", (tid,))
+                db.execute("DELETE FROM tables WHERE id=?", (tid,))
+                flash("Table deleted.", "ok")
+        db.commit()
+        return redirect(url_for("admin_tables"))
+    tables = db.execute("SELECT * FROM tables ORDER BY id").fetchall()
+    return render_template("admin_tables.html", tables=tables, urls={t["id"]: table_url(t["token"]) for t in tables})
+
+
+@app.route("/admin/tables/<int:tid>/qr.png")
+@login_required("admin")
+def admin_qr(tid):
+    t = get_db().execute("SELECT * FROM tables WHERE id=?", (tid,)).fetchone()
+    if not t:
+        abort(404)
+    img = qrcode.make(table_url(t["token"]), box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=0)
+
+
+@app.route("/admin/tables/print")
+@login_required("admin")
+def admin_tables_print():
+    tables = get_db().execute("SELECT * FROM tables WHERE active=1 ORDER BY id").fetchall()
+    return render_template("tables_print.html", tables=tables)
+
+
+def orders_query():
+    day = request.args.get("date", "").strip()
+    status = request.args.get("status", "")
+    where, args = [], []
+    if len(day) == 10:
+        where.append("substr(o.created_at,1,10)=?")
+        args.append(day)
+    if status in STATUS_LABEL:
+        where.append("o.status=?")
+        args.append(status)
+    sql = ("SELECT o.*, t.name AS table_name, "
+           "(SELECT GROUP_CONCAT(qty || '× ' || name, ', ') FROM order_items WHERE order_id=o.id) AS summary "
+           "FROM orders o JOIN tables t ON t.id=o.table_id "
+           + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY o.id DESC LIMIT 500")
+    return get_db().execute(sql, args).fetchall(), day, status
+
+
+@app.route("/admin/orders")
+@login_required("admin")
+def admin_orders():
+    rows, day, status = orders_query()
+    return render_template("admin_orders.html", rows=rows, day=day, f_status=status)
+
+
+@app.route("/admin/orders.csv")
+@login_required("admin")
+def admin_orders_csv():
+    rows, _, _ = orders_query()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Order", "Created", "Table", "Customer", "Status", "Payment", "Method",
+                "Subtotal", "Tax", "Total", "Items", "Note"])
+    for r in rows:
+        def safe(v):  # stop spreadsheet formula injection from customer-typed text
+            v = "" if v is None else str(v)
+            return "'" + v if v[:1] in "=+-@" else v
+        w.writerow([f"#{r['number']}", r["created_at"], r["table_name"], safe(r["customer_name"]),
+                    r["status"], r["payment_status"], r["payment_method"] or "",
+                    r["subtotal"] / 100, r["tax"] / 100, r["total"] / 100, safe(r["summary"]), safe(r["note"])])
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=orders.csv"})
+
+
+@app.errorhandler(400)
+@app.errorhandler(403)
+@app.errorhandler(404)
+@app.errorhandler(413)
+def http_error(err):
+    code = getattr(err, "code", 500)
+    msg = {413: "That file is too large (max 10 MB)."}.get(code, getattr(err, "description", ""))
+    return render_template("error.html", code=code, msg=msg), code
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")),
+            debug=os.environ.get("FLASK_DEBUG") == "1")

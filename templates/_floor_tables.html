@@ -1,0 +1,25 @@
+{% set ncalls = namespace(n=0) %}
+{% for t in tables %}{% set ncalls.n = ncalls.n + calls.get(t.id, [])|length %}{% endfor %}
+<div id="feedmeta" hidden data-new="{{ ncalls.n }}"></div>
+{% if not tables %}
+  <div class="card center"><p class="muted">No tables yet. Admin can add tables under Tables.</p></div>
+{% else %}
+<div class="tablegrid">
+  {% for t in tables %}
+  {% set open = open_by.get(t.id) %}
+  {% set cl = calls.get(t.id, []) %}
+  <article class="tcard{{ ' busy' if open }}{{ ' alert' if cl }}">
+    <header><b>{{ t.name }}</b><span class="badge {{ 'b-preparing' if open else 'b-free' }}">{{ 'Occupied' if open else 'Free' }}</span></header>
+    {% if open %}<div class="amt">{{ open.amt|inr }}</div><div class="muted small">{{ open.n }} unpaid order{{ 's' if open.n != 1 }}</div>{% else %}<div class="amt muted">—</div>{% endif %}
+    {% for c in cl %}
+      <form method="post" action="{{ url_for('call_done', cid=c.id) }}" class="callrow">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <span>{{ '🔔 Waiter' if c.kind == 'waiter' else '🧾 Wants bill' }} <span class="muted small">{{ c.created_at|ago }}</span></span>
+        <button class="btn sm" type="submit">Done</button>
+      </form>
+    {% endfor %}
+    {% if open %}<a class="btn full" href="{{ url_for('bill', table_id=t.id) }}">Bill / Pay</a>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% endif %}

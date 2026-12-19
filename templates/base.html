@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf" content="{{ csrf_token() }}">
+  <title>{% block title %}Home{% endblock %} · {{ RESTAURANT_NAME }}</title>
+  {% block head %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body {% block bodyattrs %}{% endblock %}>
+{% if role %}
+<header class="topbar">
+  <div class="wrap bar">
+    <a class="brand" href="{{ url_for('index') }}">🍛 {{ RESTAURANT_NAME }}</a>
+    <nav>
+      <a href="{{ url_for('kitchen') }}">Kitchen</a>
+      <a href="{{ url_for('floor') }}">Floor</a>
+      {% if role == 'admin' %}
+        <a href="{{ url_for('admin_home') }}">Dashboard</a>
+        <a href="{{ url_for('admin_menu') }}">Menu</a>
+        <a href="{{ url_for('admin_tables') }}">Tables</a>
+        <a href="{{ url_for('admin_orders') }}">Orders</a>
+      {% endif %}
+      <form method="post" action="{{ url_for('logout') }}" class="inline">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="linkbtn" type="submit">Logout</button>
+      </form>
+    </nav>
+  </div>
+</header>
+{% endif %}
+<main class="wrap {% block mainclass %}{% endblock %}">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit item' if iid else 'New item' }}{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('admin_menu') }}">← Back to menu</a></p>
+<div class="card">
+  <h1>{{ 'Edit item' if iid else 'New item' }}</h1>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Category
+      <select name="category_id" required>
+        <option value="">Select…</option>
+        {% for c in cats %}<option value="{{ c.id }}" {{ 'selected' if item.category_id|string == c.id|string }}>{{ c.emoji }} {{ c.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Name <input name="name" maxlength="80" value="{{ item.name }}" required></label>
+    <label>Description <textarea name="description" rows="2" maxlength="300">{{ item.description }}</textarea></label>
+    <label>Price (₹) <input name="price" inputmode="decimal" value="{{ price_text }}" placeholder="149" required></label>
+    <div class="checks">
+      <label class="chk"><input type="checkbox" name="veg" value="1" {{ 'checked' if item.veg|string == '1' }}> Vegetarian</label>
+      <label class="chk"><input type="checkbox" name="available" value="1" {{ 'checked' if item.available|string == '1' }}> Available now</label>
+    </div>
+    <label>Photo (optional)
+      <input type="file" name="photo" accept="image/*">
+    </label>
+    {% if item.image %}<img class="photo small" src="{{ url_for('uploaded', filename=item.image) }}" alt="Current photo">{% endif %}
+    <button class="btn full" type="submit">Save item</button>
+  </form>
+</div>
+{% endblock %}

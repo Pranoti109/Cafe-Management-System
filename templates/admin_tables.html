@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Tables & QR codes{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Tables &amp; QR codes</h1><p class="muted">Print one QR per table. Customers scan it and the order is linked to that table.</p></div>
+  <a class="btn" href="{{ url_for('admin_tables_print') }}" target="_blank">🖨 Print all QR codes</a>
+</div>
+
+<form method="post" class="card inlineform">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="add">
+  <input name="name" maxlength="30" placeholder="New table name (e.g. Table 9, Garden 2)" required>
+  <button class="btn" type="submit">Add table</button>
+</form>
+
+<div class="tablegrid">
+  {% for t in tables %}
+  <article class="tcard {{ '' if t.active else 'off' }}">
+    <header><b>{{ t.name }}</b><span class="badge {{ 'b-ready' if t.active else 'b-free' }}">{{ 'Active' if t.active else 'Inactive' }}</span></header>
+    <img class="qr" src="{{ url_for('admin_qr', tid=t.id) }}" alt="QR for {{ t.name }}">
+    <a class="small break" href="{{ urls[t.id] }}" target="_blank" rel="noopener">{{ urls[t.id] }}</a>
+    <div class="acts">
+      <form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ t.id }}">
+        <button class="btn ghost sm" name="action" value="toggle">{{ 'Deactivate' if t.active else 'Activate' }}</button></form>
+      <form method="post" onsubmit="return confirm('Delete {{ t.name|e }}?')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ t.id }}">
+        <button class="btn ghost danger sm" name="action" value="delete">Delete</button></form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

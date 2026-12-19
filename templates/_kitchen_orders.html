@@ -1,0 +1,38 @@
+<div id="feedmeta" hidden data-new="{{ orders|selectattr('status','equalto','placed')|list|length }}"></div>
+{% if not orders %}
+  <div class="card center"><p class="muted">No active orders. New orders appear here automatically.</p></div>
+{% else %}
+<div class="board">
+  {% for o in orders %}
+  <article class="ticket s-{{ o.status }}{{ ' late' if (o.created_at|mins) > 15 and o.status != 'ready' }}">
+    <header>
+      <div><b class="mono">#{{ o.number }}</b> · <b>{{ o.table_name }}</b></div>
+      <span class="badge b-{{ o.status }}">{{ STATUS_LABEL[o.status] }}</span>
+    </header>
+    <div class="muted small">{{ o.created_at|ago }}{% if o.customer_name %} · {{ o.customer_name }}{% endif %}</div>
+    <ul class="lines">
+      {% for l in lines.get(o.id, []) %}
+        <li><span><span class="vd {{ 'veg' if l.veg else 'nonveg' }}"></span><b>{{ l.qty }} ×</b> {{ l.name }}</span></li>
+      {% endfor %}
+    </ul>
+    {% if o.note %}<div class="knote">📝 {{ o.note }}</div>{% endif %}
+    <div class="acts">
+      <form method="post" action="{{ url_for('set_status', oid=o.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="{{ {'placed':'preparing','preparing':'ready','ready':'served'}[o.status] }}">
+        <input type="hidden" name="back" value="{{ back }}">
+        <button class="btn full" type="submit">{{ NEXT_LABEL[o.status] }}</button>
+      </form>
+      {% if o.status != 'ready' %}
+      <form method="post" action="{{ url_for('set_status', oid=o.id) }}" onsubmit="return confirm('Cancel order #{{ o.number }}?')">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="cancelled">
+        <input type="hidden" name="back" value="{{ back }}">
+        <button class="btn ghost danger sm" type="submit">Cancel</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}

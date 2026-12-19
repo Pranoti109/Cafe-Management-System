@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Bill · {{ table.name }}{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
+{% block content %}
+<p class="noprint"><a href="{{ url_for('floor') }}">← Back to floor</a></p>
+<div class="card receipt">
+  <div class="center">
+    <h1>{{ RESTAURANT_NAME }}</h1>
+    <div class="muted">{{ table.name }} · {{ printed_at|when }}</div>
+  </div>
+  {% if not orders %}
+    <p class="center muted">Nothing to bill for this table.</p>
+  {% else %}
+  <table class="tbl rc">
+    <thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead>
+    <tbody>
+    {% for name, price, qty in rows %}
+      <tr><td>{{ name }}</td><td class="r">{{ qty }}</td><td class="r">{{ price|inr }}</td><td class="r">{{ (price*qty)|inr }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="sums">
+    <div><span>Subtotal</span><b>{{ totals.subtotal|inr }}</b></div>
+    <div><span>GST ({{ TAX_PERCENT }}%)</span><b>{{ totals.tax|inr }}</b></div>
+    <div class="grand"><span>Total</span><b>{{ totals.total|inr }}</b></div>
+  </div>
+  <p class="center muted small">Thank you! Visit again.</p>
+
+  {% if pending %}
+  <div class="flash error noprint">{{ pending|length }} order{{ 's' if pending|length != 1 }} not served yet:
+    {% for o in pending %}#{{ o.number }} ({{ STATUS_LABEL[o.status] }}){{ ', ' if not loop.last }}{% endfor %}.
+    You can still collect payment.</div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('bill_pay', table_id=table.id) }}" class="payform noprint">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Payment method
+      <select name="method"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select>
+    </label>
+    <div class="cta">
+      <button class="btn ghost" type="button" onclick="window.print()">🖨 Print</button>
+      <button class="btn" type="submit">Mark paid · {{ totals.total|inr }}</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

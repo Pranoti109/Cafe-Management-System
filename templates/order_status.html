@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Order #{{ o.number }}{% endblock %}
+{% block bodyattrs %}class="cust" data-pid="{{ o.public_id }}" data-status="{{ o.status }}" data-paid="{{ 1 if o.payment_status == 'paid' else 0 }}"{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
+{% block content %}
+<div class="card center">
+  <div class="muted">{{ o.table_name }} · Order</div>
+  <h1 class="mono">#{{ o.number }}</h1>
+  <div class="bigstatus" id="bigStatus">{{ CUSTOMER_LABEL[o.status] }}</div>
+
+  {% if o.status == 'cancelled' %}
+    <p class="muted" id="steps">This order was cancelled.</p>
+  {% else %}
+  <ol class="steps4" id="steps">
+    {% set idx = FLOW.index(o.status) %}
+    {% for s in FLOW %}
+      <li class="{{ 'done' if loop.index0 < idx else ('now' if loop.index0 == idx else '') }}" data-s="{{ s }}"><span>{{ CUSTOMER_LABEL[s] }}</span></li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+  <p class="muted small" id="liveHint">This page updates by itself.</p>
+</div>
+
+<div class="card">
+  <h3>Your items</h3>
+  <ul class="lines">
+    {% for l in lines %}
+      <li><span><span class="vd {{ 'veg' if l.veg else 'nonveg' }}"></span>{{ l.qty }} × {{ l.name }}</span><b>{{ (l.qty * l.price)|inr }}</b></li>
+    {% endfor %}
+  </ul>
+  {% if o.note %}<p class="muted small">Note: {{ o.note }}</p>{% endif %}
+  <div class="sums">
+    <div><span>Subtotal</span><b>{{ o.subtotal|inr }}</b></div>
+    <div><span>GST ({{ TAX_PERCENT }}%)</span><b>{{ o.tax|inr }}</b></div>
+    <div class="grand"><span>Total</span><b>{{ o.total|inr }}</b></div>
+  </div>
+  <p class="muted small" id="payNote">{% if o.payment_status == 'paid' %}✔ Paid. Thank you!{% else %}Pay at the table when you finish.{% endif %}</p>
+</div>
+
+<div class="cta">
+  <a class="btn" href="{{ url_for('menu', token=token) }}">＋ Order more</a>
+  {% if o.status == 'placed' %}
+  <form method="post" action="{{ url_for('order_cancel', pid=o.public_id) }}" onsubmit="return confirm('Cancel this order?')">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="btn ghost danger" type="submit">Cancel order</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/status.js') }}"></script>{% endblock %}

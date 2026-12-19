@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Welcome{% endblock %}
+{% block head %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
+{% endblock %}
+{% block bodyattrs %}class="welcome-page"{% endblock %}
+{% block mainclass %}welcome-main{% endblock %}
+{% block content %}
+<section class="mw-hero" aria-label="Welcome to {{ RESTAURANT_NAME }}">
+
+  <header class="mw-header">
+    <div class="mw-logo">
+      ♨ {{ RESTAURANT_NAME }}<span>♪</span>
+      <small>Restaurant</small>
+    </div>
+
+    <!-- Customers order by scanning the QR on their table (/t/<token>) -->
+    <button type="button" class="mw-order-btn" id="scanBtn">
+      <span class="mw-qr-icon" aria-hidden="true">▦</span>
+      Scan &amp; Order
+    </button>
+  </header>
+
+  <div class="mw-content-wrap">
+    <div class="mw-content">
+      <p class="mw-tagline">Good Food. <span>Good Mood.</span></p>
+
+      <h1 class="mw-title">{{ RESTAURANT_NAME }}<span>♪</span></h1>
+      <div class="mw-underline"></div>
+
+      <h2 class="mw-desc">Delicious food, now just a scan away!</h2>
+      <p class="mw-sub">
+        Scan the QR code at your table and order your favourite dishes instantly.
+        Enjoy delicious food and beautiful moments with your loved ones.
+      </p>
+
+      <div class="mw-hint" id="scanHint" hidden>
+        Open your phone camera and point it at the QR code on your table.
+      </div>
+    </div>
+  </div>
+
+  <footer class="mw-bottom">
+    <h2 class="mw-bottom-tagline">Taste of Togetherness <span>♡</span></h2>
+  </footer>
+
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('scanBtn').addEventListener('click', function () {
+    document.getElementById('scanHint').hidden = false;
+  });
+</script>
+{% endblock %}

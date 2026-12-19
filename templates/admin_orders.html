@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Orders{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>Order history</h1>
+  <a class="btn ghost" href="{{ url_for('admin_orders_csv', date=day, status=f_status) }}">⬇ Export CSV</a>
+</div>
+<form method="get" class="filters">
+  <input type="date" name="date" value="{{ day }}">
+  <select name="status">
+    <option value="">All statuses</option>
+    {% for k, v in STATUS_LABEL.items() %}<option value="{{ k }}" {{ 'selected' if f_status == k }}>{{ v }}</option>{% endfor %}
+  </select>
+  <button class="btn" type="submit">Filter</button>
+  <a class="btn ghost" href="{{ url_for('admin_orders') }}">Clear</a>
+</form>
+<div class="tablewrap">
+<table class="tbl">
+  <thead><tr><th>#</th><th>Time</th><th>Table</th><th>Items</th><th class="r">Total</th><th>Status</th><th>Payment</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td class="mono">#{{ r.number }}</td>
+      <td class="small">{{ r.created_at|when }}</td>
+      <td>{{ r.table_name }}{% if r.customer_name %}<div class="muted small">{{ r.customer_name }}</div>{% endif %}</td>
+      <td class="small">{{ r.summary }}{% if r.note %}<div class="muted">📝 {{ r.note }}</div>{% endif %}</td>
+      <td class="r"><b>{{ r.total|inr }}</b></td>
+      <td><span class="badge b-{{ r.status }}">{{ STATUS_LABEL[r.status] }}</span></td>
+      <td>{% if r.status == 'cancelled' %}—{% elif r.payment_status == 'paid' %}✔ {{ (r.payment_method or '')|upper }}{% else %}<span class="muted">Unpaid</span>{% endif %}</td>
+    </tr>
+  {% else %}<tr><td colspan="7" class="center muted">No orders found.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}
