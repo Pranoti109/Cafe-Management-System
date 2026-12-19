@@ -1,13 +1,21 @@
+
 {% extends "base.html" %}
+
 {% block title %}Welcome{% endblock %}
+
 {% block head %}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
 {% endblock %}
+
 {% block bodyattrs %}class="welcome-page"{% endblock %}
+
 {% block mainclass %}welcome-main{% endblock %}
+
 {% block content %}
+
 <section class="mw-hero" aria-label="Welcome to {{ RESTAURANT_NAME }}">
 
   <header class="mw-header">
@@ -15,43 +23,106 @@
       ♨ {{ RESTAURANT_NAME }}<span>♪</span>
       <small>Restaurant</small>
     </div>
-
-    <!-- Customers order by scanning the QR on their table (/t/<token>) -->
-    <button type="button" class="mw-order-btn" id="scanBtn">
-      <span class="mw-qr-icon" aria-hidden="true">▦</span>
-      Scan &amp; Order
+    <button class="mw-order-btn" type="button" id="scannerOpen">
+      <svg class="mw-qr-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 3h7v7H3zM5 5v3h3V5zM14 3h7v7h-7zM16 5v3h3V5zM3 14h7v7H3zM5 16v3h3v-3zM14 14h3v3h-3zM19 14h2v2h-2zM18 18h3v3h-3zM14 19h2v2h-2z"/>
+      </svg>
+      Scan Me
     </button>
   </header>
 
   <div class="mw-content-wrap">
     <div class="mw-content">
-      <p class="mw-tagline">Good Food. <span>Good Mood.</span></p>
-
-      <h1 class="mw-title">{{ RESTAURANT_NAME }}<span>♪</span></h1>
-      <div class="mw-underline"></div>
-
-      <h2 class="mw-desc">Delicious food, now just a scan away!</h2>
-      <p class="mw-sub">
-        Scan the QR code at your table and order your favourite dishes instantly.
-        Enjoy delicious food and beautiful moments with your loved ones.
+      <p class="mw-tagline">
+        Good Food. <span>Good Mood.</span>
       </p>
 
-      <div class="mw-hint" id="scanHint" hidden>
-        Open your phone camera and point it at the QR code on your table.
+      <h1 class="mw-title">
+        {{ RESTAURANT_NAME }}<span>♪</span>
+      </h1>
+
+      <div class="mw-underline"></div>
+
+      <h2 class="mw-desc">
+        Delicious food, now just a scan away!
+      </h2>
+
+      <p class="mw-sub">
+        Scan the QR code at your table and order your
+        favourite dishes instantly. Enjoy delicious food
+        and beautiful moments with your loved ones.
+      </p>
+      <div class="mw-actions">
+        <a class="mw-online-btn" href="{{ url_for('online_menu') }}">Order Online <span aria-hidden="true">→</span></a>
       </div>
     </div>
+
+    <aside class="mw-table-tent" id="welcome-qr"
+           aria-label="Decorative QR display. Use the QR code on your table to place an order.">
+      <div class="mw-tent-side" aria-hidden="true"></div>
+      <div class="mw-tent-face">
+        <p class="mw-tent-caption">Scan <span>·</span> Order <span>·</span> Enjoy</p>
+        <div class="mw-qr-frame" aria-hidden="true">
+          <svg class="mw-qr-art" viewBox="0 0 210 210">
+            <rect width="210" height="210" fill="#fff1dc"/>
+            <path fill="#24150e" d="
+              M80 10h10v10H80z M100 10h10v10h-10z M120 10h10v10h-10z M130 20h10v10h-10z
+              M80 30h10v10H80z M100 30h20v10h-20z M130 40h10v10h-10z M150 40h10v10h-10z
+              M80 50h10v10H80z M110 50h10v10h-10z M130 60h20v10h-20z M160 60h10v10h-10z
+              M90 70h10v10H90z M110 70h10v10h-10z M130 80h10v10h-10z M150 80h20v10h-20z
+              M80 90h20v10H80z M110 90h10v10h-10z M140 100h10v10h-10z M160 100h10v10h-10z
+              M80 110h10v10H80z M100 110h20v10h-20z M130 120h10v10h-10z M150 120h10v10h-10z
+              M90 130h10v10H90z M110 130h10v10h-10z M130 140h20v10h-20z M160 150h10v10h-10z
+              M80 160h10v10H80z M100 160h10v10h-10z M120 160h10v10h-10z M140 170h10v10h-10z
+              M90 180h20v10H90z M120 190h10v10h-10z M150 180h20v10h-20z"/>
+            <path fill="#24150e" fill-rule="evenodd" d="
+              M10 10h60v60H10z M20 20v40h40V20z M30 30h20v20H30z
+              M140 10h60v60h-60z M150 20v40h40V20z M160 30h20v20h-20z
+              M10 140h60v60H10z M20 150v40h40v-40z M30 160h20v20H30z"/>
+          </svg>
+          <span class="mw-qr-corner top-left"></span>
+          <span class="mw-qr-corner top-right"></span>
+          <span class="mw-qr-corner bottom-left"></span>
+        </div>
+        <strong class="mw-tent-brand">{{ RESTAURANT_NAME }}<span>♪</span></strong>
+      </div>
+      <div class="mw-tent-base" aria-hidden="true"></div>
+    </aside>
   </div>
 
   <footer class="mw-bottom">
-    <h2 class="mw-bottom-tagline">Taste of Togetherness <span>♡</span></h2>
+    <div class="mw-features" aria-label="Restaurant highlights">
+      <div><span aria-hidden="true">♨</span><p><strong>Delicious</strong><br>Cuisine</p></div>
+      <div><span aria-hidden="true">ϟ</span><p><strong>Instant</strong><br>Ordering</p></div>
+      <div><span aria-hidden="true">☺</span><p><strong>A Great</strong><br>Dining Experience</p></div>
+    </div>
+    <h2 class="mw-bottom-tagline">
+      Taste of Togetherness <span>♡</span>
+    </h2>
   </footer>
 
 </section>
+
+<div class="mw-scanner" id="scannerDialog" hidden>
+  <section class="mw-scanner-panel" role="dialog" aria-modal="true" aria-labelledby="scannerTitle">
+    <div class="mw-scanner-heading">
+      <div><p class="mw-scanner-eyebrow">Dine in</p><h2 id="scannerTitle">Scan your table QR</h2></div>
+      <button class="mw-scanner-close" type="button" id="scannerClose" aria-label="Close scanner">×</button>
+    </div>
+    <p id="scannerMessage" class="mw-scanner-message" aria-live="polite">
+      Allow camera access to scan your table's QR code.
+    </p>
+    <video id="scannerVideo" class="mw-scanner-video" playsinline muted hidden></video>
+    <form id="qrLinkForm" class="mw-qr-link-form">
+      <label for="qrLinkInput">Or paste a table QR link</label>
+      <div><input id="qrLinkInput" type="url" autocomplete="url" placeholder="https://…/t/table-token">
+        <button class="mw-order-btn" type="submit">Open menu</button></div>
+    </form>
+    <p class="mw-scanner-footnote">Camera scanning depends on browser support and permission. You can always scan the printed QR code with your phone camera.</p>
+  </section>
+</div>
+
 {% endblock %}
-{% block scripts %}
-<script>
-  document.getElementById('scanBtn').addEventListener('click', function () {
-    document.getElementById('scanHint').hidden = false;
-  });
-</script>
-{% endblock %}
+
+{% block scripts %}<script src="{{ url_for('static', filename='js/scanner.js') }}"></script>{% endblock %}
+

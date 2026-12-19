@@ -16,17 +16,37 @@
 </form>
 <div class="tablewrap">
 <table class="tbl">
-  <thead><tr><th>#</th><th>Time</th><th>Table</th><th>Items</th><th class="r">Total</th><th>Status</th><th>Payment</th></tr></thead>
+  <thead><tr><th>#</th><th>Time</th><th>Type / destination</th><th>Items</th><th class="r">Total</th><th>Status</th><th>Payment</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr>
       <td class="mono">#{{ r.number }}</td>
       <td class="small">{{ r.created_at|when }}</td>
-      <td>{{ r.table_name }}{% if r.customer_name %}<div class="muted small">{{ r.customer_name }}</div>{% endif %}</td>
+      <td>
+        {% if r.order_type == 'online' %}Online · {{ r.fulfillment|title }}{% else %}{{ r.table_name }}{% endif %}
+        {% if r.customer_name %}<div class="muted small">{{ r.customer_name }}</div>{% endif %}
+        {% if r.customer_phone %}<div class="muted small">{{ r.customer_phone }}</div>{% endif %}
+        {% if r.delivery_address %}<div class="muted small">{{ r.delivery_address }}</div>{% endif %}
+      </td>
       <td class="small">{{ r.summary }}{% if r.note %}<div class="muted">📝 {{ r.note }}</div>{% endif %}</td>
       <td class="r"><b>{{ r.total|inr }}</b></td>
       <td><span class="badge b-{{ r.status }}">{{ STATUS_LABEL[r.status] }}</span></td>
-      <td>{% if r.status == 'cancelled' %}—{% elif r.payment_status == 'paid' %}✔ {{ (r.payment_method or '')|upper }}{% else %}<span class="muted">Unpaid</span>{% endif %}</td>
+      <td>
+        {% if r.status == 'cancelled' %}—
+        {% elif r.payment_status == 'paid' %}✔ {{ (r.payment_method or '')|upper }}
+        {% else %}
+          <span class="muted">Unpaid{% if r.payment_method %} · {{ r.payment_method|upper }}{% endif %}</span>
+          {% if r.order_type == 'online' %}
+          <form method="post" action="{{ url_for('admin_order_payment', oid=r.id) }}" class="payment-receive">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <select name="method" aria-label="Received payment method for order {{ r.number }}">
+              <option value="cash">Cash received</option><option value="upi">UPI received</option><option value="card">Card received</option>
+            </select>
+            <button class="btn sm" type="submit">Mark received</button>
+          </form>
+          {% endif %}
+        {% endif %}
+      </td>
     </tr>
   {% else %}<tr><td colspan="7" class="center muted">No orders found.</td></tr>{% endfor %}
   </tbody>

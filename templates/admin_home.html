@@ -5,7 +5,7 @@
 <section class="stats">
   <div class="stat"><b>{{ stats.orders }}</b><span>Orders today</span></div>
   <div class="stat ok"><b>{{ stats.revenue|inr }}</b><span>Collected today</span></div>
-  <div class="stat warn"><b>{{ stats.unpaid|inr }}</b><span>Unpaid on tables</span></div>
+  <div class="stat warn"><b>{{ stats.unpaid|inr }}</b><span>Unpaid orders</span></div>
   <div class="stat"><b>{{ stats.active }}</b><span>Active in kitchen</span></div>
 </section>
 
@@ -26,5 +26,12 @@
     </ol>
     {% else %}<p class="muted">No sales yet.</p>{% endif %}
   </div>
+</div>
+<div class="cta">
+  <a class="btn ghost" href="{{ url_for('admin_menu') }}">Manage menu</a>
+  <a class="btn ghost" href="{{ url_for('admin_tables') }}">Manage tables &amp; QR</a>
+  <a class="btn ghost" href="{{ url_for('admin_orders') }}">Order history</a>
+  <a class="btn ghost" href="{{ url_for('admin_payments') }}">Payment history</a>
+  <a class="btn ghost" href="{{ url_for('admin_staff') }}">Staff accounts</a>
 </div>
 {% endblock %}

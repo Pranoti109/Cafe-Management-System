@@ -6,7 +6,7 @@
   <meta name="csrf" content="{{ csrf_token() }}">
   <title>{% block title %}Home{% endblock %} · {{ RESTAURANT_NAME }}</title>
   {% block head %}{% endblock %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='mishti-full-1') }}">
 </head>
 <body {% block bodyattrs %}{% endblock %}>
 {% if role %}
@@ -14,13 +14,15 @@
   <div class="wrap bar">
     <a class="brand" href="{{ url_for('index') }}">🍛 {{ RESTAURANT_NAME }}</a>
     <nav>
-      <a href="{{ url_for('kitchen') }}">Kitchen</a>
-      <a href="{{ url_for('floor') }}">Floor</a>
+      {% if role in ('admin','staff','kitchen') %}<a href="{{ url_for('kitchen') }}">Kitchen</a>{% endif %}
+      {% if role in ('admin','staff','waiter') %}<a href="{{ url_for('floor') }}">Service</a>{% endif %}
       {% if role == 'admin' %}
         <a href="{{ url_for('admin_home') }}">Dashboard</a>
         <a href="{{ url_for('admin_menu') }}">Menu</a>
         <a href="{{ url_for('admin_tables') }}">Tables</a>
         <a href="{{ url_for('admin_orders') }}">Orders</a>
+        <a href="{{ url_for('admin_payments') }}">Payments</a>
+        <a href="{{ url_for('admin_staff') }}">Staff</a>
       {% endif %}
       <form method="post" action="{{ url_for('logout') }}" class="inline">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

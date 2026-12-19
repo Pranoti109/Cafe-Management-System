@@ -103,6 +103,92 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(c.get(f"/o/{pid}/json").get_json()["status"], "placed")
         self.assertEqual(c.get("/o/not-a-real-id").status_code, 404)
 
+    def test_online_checkout_creates_unassigned_order_and_tracks_it(self):
+        c = portal.app.test_client()
+        token = csrf(c, "/online")
+        self.assertEqual(c.get("/online").status_code, 200)
+        body = {
+            "items": [{"id": self.ids["Paneer Masala"], "qty": 2}],
+            "name": "Asha", "phone": "+91 98765 43210", "fulfillment": "pickup",
+            "address": "", "payment_method": "counter", "note": "No onion",
+        }
+        response = c.post("/online/order", json=body, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 200, response.data)
+        pid = response.get_json()["pid"]
+        order = sql("SELECT * FROM orders WHERE public_id=?", pid)[0]
+        self.assertIsNone(order["table_id"])
+        self.assertEqual(order["order_type"], "online")
+        self.assertEqual(order["fulfillment"], "pickup")
+        self.assertEqual(order["customer_phone"], "+91 98765 43210")
+        self.assertEqual(order["payment_status"], "unpaid")
+        self.assertEqual(order["payment_method"], "counter")
+        status = c.get(f"/o/{pid}")
+        self.assertEqual(status.status_code, 200)
+        self.assertIn(b"Online", status.data)
+        self.assertIn(b"Order status history", status.data)
+        admin = staff()
+        self.assertIn(b"Online", admin.get("/kitchen/feed").data)
+        self.assertIn(b"Online", admin.get("/admin/orders").data)
+
+        invalid = dict(body, fulfillment="delivery", address="")
+        rejected = c.post("/online/order", json=invalid, headers={"X-CSRF-Token": token})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders WHERE public_id=?", pid)[0]["n"], 1)
+
+    def test_online_payment_requires_manager_confirmation(self):
+        c = portal.app.test_client()
+        token = csrf(c, "/online")
+        response = c.post("/online/order", json={
+            "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+            "name": "Asha", "phone": "9876543210", "fulfillment": "delivery",
+            "address": "12 Market Road", "payment_method": "cod",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 200, response.data)
+        pid = response.get_json()["pid"]
+        oid = sql("SELECT id FROM orders WHERE public_id=?", pid)[0]["id"]
+        admin = staff()
+        bad = post_form(admin, f"/admin/orders/{oid}/payment", method="bitcoin")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(sql("SELECT payment_status FROM orders WHERE id=?", oid)[0]["payment_status"], "unpaid")
+        paid = post_form(admin, f"/admin/orders/{oid}/payment", method="cash")
+        self.assertEqual(paid.status_code, 302)
+        self.assertEqual(sql("SELECT payment_status FROM orders WHERE id=?", oid)[0]["payment_status"], "paid")
+        self.assertEqual(sql("SELECT COUNT(*) n FROM payment_records WHERE order_id=?", oid)[0]["n"], 1)
+        self.assertIn(b"Online", admin.get("/admin/payments").data)
+
+    def test_kitchen_and_waiter_roles_are_separated(self):
+        admin = staff()
+        post_form(admin, "/admin/staff", action="add", full_name="Kitchen Cook",
+                  username="cook1", password="KitchenPass123", role="kitchen")
+        post_form(admin, "/admin/staff", action="add", full_name="Floor Waiter",
+                  username="waiter1", password="WaiterPass123", role="waiter")
+        self.assertEqual(admin.get("/admin/staff").status_code, 200)
+        c, response = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
+        self.assertEqual(response.status_code, 200)
+        oid = sql("SELECT id FROM orders WHERE public_id=?", response.get_json()["pid"])[0]["id"]
+
+        kitchen = staff("cook1", "KitchenPass123")
+        self.assertEqual(kitchen.get("/floor").status_code, 403)
+        for path in ("/admin", "/admin/menu", "/admin/staff", "/admin/payments"):
+            self.assertEqual(kitchen.get(path).status_code, 403, path)
+        post_form(kitchen, f"/order/{oid}/status", status="accepted", back="kitchen")
+        post_form(kitchen, f"/order/{oid}/status", status="served", back="kitchen")
+        self.assertEqual(sql("SELECT status FROM orders WHERE id=?", oid)[0]["status"], "accepted")
+        post_form(kitchen, f"/order/{oid}/status", status="preparing", back="kitchen")
+        post_form(kitchen, f"/order/{oid}/status", status="ready", back="kitchen")
+
+        waiter = staff("waiter1", "WaiterPass123")
+        self.assertEqual(waiter.get("/kitchen").status_code, 403)
+        self.assertEqual(waiter.get("/admin/staff").status_code, 403)
+        floor = waiter.get("/floor")
+        self.assertEqual(floor.status_code, 200)
+        self.assertIn(b"Mark served", floor.data)
+        post_form(waiter, f"/order/{oid}/status", status="served", back="floor")
+        self.assertEqual(sql("SELECT status FROM orders WHERE id=?", oid)[0]["status"], "served")
+        statuses = [r["status"] for r in sql(
+            "SELECT status FROM order_status_history WHERE order_id=? ORDER BY id", oid)]
+        self.assertEqual(statuses, ["placed", "accepted", "preparing", "ready", "served"])
+
     def test_bad_orders_rejected(self):
         i = self.ids["Paneer Masala"]
         self.assertEqual(self.order([])[1].status_code, 400)
@@ -221,6 +307,60 @@ class RestaurantTest(unittest.TestCase):
         r = c.post("/login?next=//evil.com", data={"_csrf": tok, "username": "admin", "password": "admin123"})
         self.assertNotIn("evil.com", r.headers["Location"])
         self.assertEqual(portal.app.test_client().post("/login", data={"username": "admin"}).status_code, 400)
+
+    def test_existing_database_migrates_without_losing_orders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy.db")
+            db = sqlite3.connect(path)
+            db.executescript("""
+                CREATE TABLE users (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                  password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
+                  role TEXT NOT NULL CHECK (role IN ('admin','staff')));
+                CREATE TABLE tables (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                  token TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE orders (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL,
+                  number INTEGER NOT NULL, table_id INTEGER NOT NULL REFERENCES tables(id),
+                  customer_name TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'placed',
+                  payment_status TEXT NOT NULL DEFAULT 'unpaid', payment_method TEXT,
+                  subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL,
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT);
+                CREATE TABLE order_items (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id),
+                  item_id INTEGER, name TEXT NOT NULL, price INTEGER NOT NULL,
+                  qty INTEGER NOT NULL, veg INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE calls (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL REFERENCES tables(id),
+                  kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL);
+                INSERT INTO users VALUES (1,'legacy','hash','Legacy Manager','admin');
+                INSERT INTO tables VALUES (1,'Table 1','old-token',1);
+                INSERT INTO orders VALUES (1,'old-public-id',1,1,'Asha','', 'placed','unpaid',NULL,
+                  5000,250,5250,'2026-12-19 10:00:00','2026-12-19 10:00:00',NULL);
+                INSERT INTO order_items VALUES (1,1,NULL,'Tea',5000,1,1);
+            """)
+            db.commit()
+            db.close()
+            previous_path = portal.DB_PATH
+            try:
+                portal.DB_PATH = path
+                portal.init_db()
+            finally:
+                portal.DB_PATH = previous_path
+
+            migrated = sqlite3.connect(path)
+            migrated.row_factory = sqlite3.Row
+            order = migrated.execute(
+                "SELECT * FROM orders WHERE public_id='old-public-id'").fetchone()
+            self.assertEqual(order["order_type"], "dine_in")
+            self.assertEqual(order["table_id"], 1)
+            self.assertEqual(order["total"], 5250)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_items").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT role FROM users WHERE id=1").fetchone()[0], "admin")
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_status_history").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            migrated.close()
 
 
 if __name__ == "__main__":

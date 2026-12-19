@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Payment history{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Payment history</h1><p class="muted">Recorded payments only; unpaid orders are not shown.</p></div></div>
+<div class="tablewrap">
+  <table class="tbl">
+    <thead><tr><th>Received</th><th>Order</th><th>Type / destination</th><th>Customer</th><th>Method</th><th class="r">Amount</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td class="small">{{ row.received_at|when }}</td>
+        <td class="mono">#{{ row.number }}</td>
+        <td>{% if row.order_type == 'online' %}Online · {{ row.fulfillment|title }}{% else %}{{ row.table_name }}{% endif %}</td>
+        <td>{{ row.customer_name or '—' }}</td>
+        <td>{{ row.method|upper }}</td>
+        <td class="r"><b>{{ row.amount|inr }}</b></td>
+        <td><span class="badge b-ready">{{ row.status|title }}</span></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="center muted">No payments have been recorded.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

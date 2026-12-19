@@ -1,6 +1,6 @@
 {% set ncalls = namespace(n=0) %}
 {% for t in tables %}{% set ncalls.n = ncalls.n + calls.get(t.id, [])|length %}{% endfor %}
-<div id="feedmeta" hidden data-new="{{ ncalls.n }}"></div>
+<div id="feedmeta" hidden data-new="{{ ncalls.n + (ready|length) }}"></div>
 {% if not tables %}
   <div class="card center"><p class="muted">No tables yet. Admin can add tables under Tables.</p></div>
 {% else %}
@@ -22,4 +22,37 @@
   </article>
   {% endfor %}
 </div>
+{% endif %}
+
+{% if ready %}
+<section class="card">
+  <h2>Ready to serve</h2>
+  <div class="board">
+    {% for o in ready %}
+    <article class="ticket s-ready">
+      <header>
+        <div><b class="mono">#{{ o.number }}</b> · <b>{{ o.table_name }}</b>
+          {% if o.order_type == 'online' %}<span class="chip">{{ o.fulfillment|title }}</span>{% endif %}
+        </div>
+        <span class="badge b-ready">Ready</span>
+      </header>
+      <div class="muted small">{{ o.updated_at|ago }}{% if o.customer_name %} · {{ o.customer_name }}{% endif %}</div>
+      {% if o.order_type == 'online' and o.customer_phone %}
+      <div class="muted small">☎ {{ o.customer_phone }}{% if o.delivery_address %} · {{ o.delivery_address }}{% endif %}</div>
+      {% endif %}
+      <ul class="lines">
+        {% for line in ready_lines.get(o.id, []) %}
+        <li><span><span class="vd {{ 'veg' if line.veg else 'nonveg' }}"></span><b>{{ line.qty }} ×</b> {{ line.name }}</span></li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="{{ url_for('set_status', oid=o.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="served">
+        <input type="hidden" name="back" value="floor">
+        <button class="btn full" type="submit">Mark served</button>
+      </form>
+    </article>
+    {% endfor %}
+  </div>
+</section>
 {% endif %}

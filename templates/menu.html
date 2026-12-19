@@ -1,17 +1,21 @@
 {% extends "base.html" %}
-{% block title %}{{ table.name }} menu{% endblock %}
-{% block bodyattrs %}data-token="{{ table.token }}" data-tax="{{ TAX_PERCENT }}" class="cust"{% endblock %}
+{% block title %}{{ table.name ~ ' menu' if table else 'Order online' }}{% endblock %}
+{% block bodyattrs %}data-token="{{ table.token if table else '' }}" data-tax="{{ TAX_PERCENT }}" data-order-mode="{{ order_mode }}" class="cust"{% endblock %}
 {% block mainclass %}narrowc{% endblock %}
 {% block content %}
 <div class="mhead">
   <div>
     <h1>{{ RESTAURANT_NAME }}</h1>
-    <span class="chip">{{ table.name }}</span>
+    <span class="chip">{{ table.name if table else 'Order online' }}</span>
   </div>
+  {% if table %}
   <div class="mact">
     <button type="button" class="btn ghost sm" id="callWaiter">🔔 Call waiter</button>
     <button type="button" class="btn ghost sm" id="callBill">🧾 Ask bill</button>
   </div>
+  {% else %}
+  <a class="btn ghost sm" href="{{ url_for('index') }}">Home</a>
+  {% endif %}
 </div>
 
 <div class="tools">
@@ -63,18 +67,42 @@
 
 <div class="sheet" id="sheet" hidden>
   <div class="sheetbox" role="dialog" aria-label="Your cart">
-    <div class="sheethead"><h2>Your order · {{ table.name }}</h2><button type="button" class="x" id="closeCart" aria-label="Close">✕</button></div>
+    <div class="sheethead">
+      <h2>{% if table %}Your order · {{ table.name }}{% else %}Online checkout{% endif %}</h2>
+      <button type="button" class="x" id="closeCart" aria-label="Close">✕</button>
+    </div>
     <div id="cartLines"></div>
     <div class="sums">
       <div><span>Subtotal</span><b id="sSub">₹0</b></div>
       <div><span>GST ({{ TAX_PERCENT }}%)</span><b id="sTax">₹0</b></div>
       <div class="grand"><span>Total</span><b id="sTotal">₹0</b></div>
     </div>
-    <label>Your name (optional)<input id="custName" maxlength="60" placeholder="So the waiter knows it's you"></label>
+    <label>Your name{% if table %} (optional){% endif %}
+      <input id="custName" maxlength="60" {% if not table %}required{% endif %}
+             placeholder="{{ 'So the waiter knows it is you' if table else 'Name for this order' }}">
+    </label>
+    {% if not table %}
+    <label>Mobile number<input id="custPhone" type="tel" maxlength="30" autocomplete="tel" required placeholder="For order updates"></label>
+    <label>Pickup or delivery
+      <select id="fulfillment">
+        <option value="pickup">Pickup</option>
+        <option value="delivery">Delivery</option>
+      </select>
+    </label>
+    <div id="addressWrap" hidden>
+      <label>Delivery address<textarea id="custAddress" rows="2" maxlength="300" autocomplete="street-address" placeholder="House, street and area"></textarea></label>
+    </div>
+    <label>Payment
+      <select id="paymentMethod">
+        <option value="counter">Pay at pickup</option>
+        <option value="cod" hidden>Cash on delivery</option>
+      </select>
+    </label>
+    {% endif %}
     <label>Note for the kitchen (optional)<textarea id="custNote" rows="2" maxlength="300" placeholder="Less spicy, no onion…"></textarea></label>
     <div id="cartErr" class="flash error" hidden></div>
-    <button type="button" class="btn big full" id="placeOrder">Place order</button>
-    <p class="muted small center">Pay at the table when you finish. Prices are confirmed by the restaurant.</p>
+    <button type="button" class="btn big full" id="placeOrder">{% if table %}Place order{% else %}Place online order{% endif %}</button>
+    <p class="muted small center">{% if table %}Pay at the table when you finish.{% else %}Payment is collected at pickup or delivery; no online payment is taken here.{% endif %} Prices are confirmed by the restaurant.</p>
     <div id="myOrders" class="myorders" hidden><h3>Your earlier orders</h3><ul id="myOrdersList"></ul></div>
   </div>
 </div>

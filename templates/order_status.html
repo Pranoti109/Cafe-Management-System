@@ -4,7 +4,9 @@
 {% block mainclass %}narrowc{% endblock %}
 {% block content %}
 <div class="card center">
-  <div class="muted">{{ o.table_name }} · Order</div>
+  <div class="muted">
+    {% if o.order_type == 'online' %}Online · {{ o.fulfillment|title }}{% else %}{{ o.table_name }}{% endif %} · Order
+  </div>
   <h1 class="mono">#{{ o.number }}</h1>
   <div class="bigstatus" id="bigStatus">{{ CUSTOMER_LABEL[o.status] }}</div>
 
@@ -19,6 +21,14 @@
   </ol>
   {% endif %}
   <p class="muted small" id="liveHint">This page updates by itself.</p>
+  <details class="order-history">
+    <summary>Order status history</summary>
+    <ul class="muted small">
+      {% for event in history %}
+      <li>{{ CUSTOMER_LABEL.get(event.status, event.status|title) }} · {{ event.changed_at|when }}</li>
+      {% endfor %}
+    </ul>
+  </details>
 </div>
 
 <div class="card">
@@ -34,11 +44,20 @@
     <div><span>GST ({{ TAX_PERCENT }}%)</span><b>{{ o.tax|inr }}</b></div>
     <div class="grand"><span>Total</span><b>{{ o.total|inr }}</b></div>
   </div>
-  <p class="muted small" id="payNote">{% if o.payment_status == 'paid' %}✔ Paid. Thank you!{% else %}Pay at the table when you finish.{% endif %}</p>
+  <p class="muted small" id="payNote">
+    {% if o.payment_status == 'paid' %}✔ Paid. Thank you!
+    {% elif o.order_type == 'online' and o.payment_method == 'cod' %}Cash on delivery.
+    {% elif o.order_type == 'online' %}Pay when you pick up your order.
+    {% else %}Pay at the table when you finish.{% endif %}
+  </p>
 </div>
 
 <div class="cta">
-  <a class="btn" href="{{ url_for('menu', token=token) }}">＋ Order more</a>
+  {% if o.order_type == 'online' %}
+    <a class="btn" href="{{ url_for('online_menu') }}">＋ Order more</a>
+  {% elif token %}
+    <a class="btn" href="{{ url_for('menu', token=token) }}">＋ Order more</a>
+  {% endif %}
   {% if o.status == 'placed' %}
   <form method="post" action="{{ url_for('order_cancel', pid=o.public_id) }}" onsubmit="return confirm('Cancel this order?')">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

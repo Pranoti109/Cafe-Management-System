@@ -1,9 +1,12 @@
 (function () {
   var body = document.body;
   var token = body.dataset.token;
+  var orderMode = body.dataset.orderMode || 'dine_in';
+  var online = orderMode === 'online';
   var taxPct = parseFloat(body.dataset.tax) || 0;
   var csrf = document.querySelector('meta[name=csrf]').content;
-  var CART_KEY = 'cart:' + token, ORD_KEY = 'orders:' + token;
+  var cartScope = online ? 'online' : token;
+  var CART_KEY = 'cart:' + cartScope, ORD_KEY = 'orders:' + cartScope;
   var $ = function (id) { return document.getElementById(id); };
 
   function load(key, fallback) {
@@ -132,9 +135,16 @@
     var lines = Object.keys(cart).map(function (id) { return { id: parseInt(id, 10), qty: cart[id] }; });
     if (!lines.length) return;
     placing = true; var btn = $('placeOrder'); btn.textContent = 'Placing…'; $('cartErr').hidden = true;
-    post('/t/' + encodeURIComponent(token) + '/order', {
-      items: lines, name: $('custName').value, note: $('custNote').value
-    }).then(function (res) {
+    var payload = { items: lines, name: $('custName').value, note: $('custNote').value };
+    var endpoint = '/t/' + encodeURIComponent(token) + '/order';
+    if (online) {
+      payload.phone = $('custPhone').value;
+      payload.fulfillment = $('fulfillment').value;
+      payload.address = $('custAddress').value;
+      payload.payment_method = $('paymentMethod').value;
+      endpoint = '/online/order';
+    }
+    post(endpoint, payload).then(function (res) {
       if (res.ok) {
         var past = load(ORD_KEY, []);
         past.push({ pid: res.pid, no: res.number, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
@@ -157,8 +167,24 @@
       .then(function (r) { toast(r.ok ? r.message : (r.error || 'Could not send request.')); })
       .catch(function () { toast('No connection. Please try again.'); });
   }
-  $('callWaiter').onclick = function () { call('waiter'); };
-  $('callBill').onclick = function () { call('bill'); };
+  if ($('callWaiter')) $('callWaiter').onclick = function () { call('waiter'); };
+  if ($('callBill')) $('callBill').onclick = function () { call('bill'); };
+
+  if (online) {
+    var fulfillment = $('fulfillment');
+    var address = $('custAddress');
+    var cod = $('paymentMethod').querySelector('option[value="cod"]');
+    function updateFulfillment() {
+      var isDelivery = fulfillment.value === 'delivery';
+      $('addressWrap').hidden = !isDelivery;
+      address.required = isDelivery;
+      cod.hidden = !isDelivery;
+      $('paymentMethod').querySelector('option[value="counter"]').hidden = isDelivery;
+      $('paymentMethod').value = isDelivery ? 'cod' : 'counter';
+    }
+    fulfillment.addEventListener('change', updateFulfillment);
+    updateFulfillment();
+  }
 
   // ---- search + veg filter
   function applyFilter() {

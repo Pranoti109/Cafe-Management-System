@@ -1,8 +1,8 @@
-# TableServe - QR Table Ordering & Restaurant Management
+# Mishti Cafe - QR Table Ordering & Restaurant Management
 
-Customers scan the QR code on their table, browse the menu on their phone and place
-an order. The kitchen sees it live, the waiter handles calls and billing, and the owner
-manages the menu, tables and sales. No app install, no customer login.
+Customers can order at a table using its QR code or place an online pickup/delivery order.
+Kitchen and service staff have separate role-based work areas, while managers administer
+the menu, tables, staff accounts, orders and recorded payments. No customer app or login is required.
 
 **Stack:** Python, Flask, SQLite, Pillow, qrcode. No build step.
 
@@ -10,7 +10,8 @@ manages the menu, tables and sales. No app install, no customer login.
 
 ```bash
 python -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
+# Windows PowerShell: .\venv\Scripts\Activate.ps1
+# macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 python seed_demo.py               # optional: sample menu, 8 tables, 3 orders (prints a table link)
 python app.py                     # http://localhost:5000
@@ -23,7 +24,10 @@ Tests: `python -m unittest discover -s tests -v`
 | Username | Password   | Role                                   |
 |----------|------------|----------------------------------------|
 | `admin`  | `admin123` | Owner: everything                      |
-| `staff`  | `staff123` | Kitchen / waiter: kitchen, floor, bill |
+| `staff`  | `staff123` | Legacy combined kitchen/service access |
+
+Managers can create separate kitchen and waiter accounts under **Staff**. Demo passwords
+must be changed before deployment.
 
 ## The flow
 
@@ -34,9 +38,9 @@ Scan table QR  -> /t/<token>
 Browse menu (search, veg filter)
 Add to cart, add a note
 Place order  ------------------->     /kitchen  new order appears
-                                      (sound alert, 5 s refresh)
-Live status page  <----------------  Start preparing -> Mark ready -> Mark served
- Received > Preparing > Ready > Served
+                                      Accept -> Preparing -> Ready
+Live status page  <----------------  /floor service staff marks served
+ Received > Accepted > Preparing > Ready > Served
 Call waiter / Ask bill  ---------->   /floor  table card turns red
                                       Bill / Pay: merged bill for the table,
                                       Cash / UPI / Card, print                Dashboard: today's sales,
@@ -45,6 +49,7 @@ Call waiter / Ask bill  ---------->   /floor  table card turns red
                                                                               sold-out toggle
                                                                               Tables: add, print QR codes
                                                                               Orders: history + CSV export
+Order online: pickup or delivery ->   Kitchen + service feed
 ```
 
 ### Pages
@@ -52,14 +57,18 @@ Call waiter / Ask bill  ---------->   /floor  table card turns red
 | URL | Who | What |
 |-----|-----|------|
 | `/t/<token>` | customer | Menu, cart, call waiter, ask bill (the QR opens this) |
+| `/online` | customer | Menu and checkout without a dine-in table |
+| `/online/order` | customer | Validated pickup/delivery order creation |
 | `/o/<id>` | customer | Live order status, cancel while still "New" |
-| `/kitchen` | staff, admin | Live order board |
-| `/floor` | staff, admin | Table overview, waiter/bill calls |
-| `/bill/<table>` | staff, admin | Printable bill, take payment |
+| `/kitchen` | kitchen, admin | Live dine-in and online order board |
+| `/floor` | waiter, admin | Ready orders, tables, waiter/bill calls |
+| `/bill/<table>` | waiter, admin | Printable bill, record table payment |
 | `/admin` | admin | Dashboard |
 | `/admin/menu` | admin | Categories and dishes (photo upload, sold-out toggle) |
 | `/admin/tables` | admin | Tables, QR codes, print sheet |
 | `/admin/orders` | admin | Order history, filters, CSV |
+| `/admin/payments` | admin | Recorded payment history |
+| `/admin/staff` | admin | Create, disable and assign staff roles |
 
 ## Set up your real restaurant
 
@@ -71,6 +80,10 @@ Call waiter / Ask bill  ---------->   /floor  table card turns red
    export BASE_URL="https://order.yourrestaurant.com"
    ```
 4. Keep `/kitchen` open on a tablet in the kitchen and click **Enable sound** once.
+5. Online pickup orders are payable at pickup; delivery orders support cash on delivery.
+   The app does not claim online card/UPI payments without a configured payment gateway.
+6. The welcome page scanner uses the browser's `BarcodeDetector` API where supported.
+   Customers can always use their phone camera to scan the printed per-table QR.
 
 Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
 `BASE_URL`, `SECRET_KEY`, `DB_PATH`, `UPLOAD_DIR`, `PORT`, `ORDER_LIMIT`.
@@ -83,6 +96,7 @@ Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default
 - CSRF protection, hashed passwords, role checks (staff cannot open admin pages), safe login redirects.
 - Image upload validation and re-encoding, upload size cap, per-table order limit (stops spam).
 - CSV export neutralises spreadsheet-formula text typed by customers.
+- Table IDs are resolved server-side from random QR tokens; online orders have no table ID.
 
 ## Before real deployment
 
@@ -95,4 +109,4 @@ Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default
 
 Online payment (Razorpay/UPI intent), WhatsApp/SMS order updates, Marathi/Hindi menu,
 per-item customisation (spice level, add-ons), discounts/coupons, inventory,
-multi-branch support, staff accounts management screen.
+multi-branch support.

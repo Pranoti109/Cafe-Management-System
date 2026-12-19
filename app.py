@@ -1,13 +1,14 @@
-"""TableServe - QR table ordering + restaurant management (Flask + SQLite).
+"""Mishti Cafe - QR and online ordering + restaurant management (Flask + SQLite).
 
-Customer : scans the QR on the table -> menu -> cart -> order -> live status
-Kitchen  : live order board, moves orders placed -> preparing -> ready -> served
-Floor    : tables, waiter / bill calls, billing and payment
-Admin    : menu, tables + printable QR codes, order history, sales dashboard
+Customer : scans a table QR or orders online -> menu -> checkout -> live status
+Kitchen  : accepts and prepares dine-in and online orders
+Service  : ready orders, tables, waiter / bill calls and payments
+Manager  : menu, tables + QR codes, staff, payments and sales dashboard
 """
 import csv
 import io
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -25,7 +26,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "restaurant.db"))
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", os.path.join(BASE_DIR, "uploads"))
-RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Mishti")
+RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Mishti Cafe")
 TAX_PERCENT = Decimal(os.environ.get("TAX_PERCENT", "5"))  # GST %
 ORDER_LIMIT = int(os.environ.get("ORDER_LIMIT", "20"))      # orders / table / hour
 BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")       # used inside QR codes
@@ -42,23 +43,24 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # order lifecycle ----------------------------------------------------------
 STATUS_LABEL = {
-    "placed": "New order", "preparing": "Preparing", "ready": "Ready to serve",
+    "placed": "New order", "accepted": "Accepted", "preparing": "Preparing", "ready": "Ready to serve",
     "served": "Served", "cancelled": "Cancelled",
 }
 CUSTOMER_LABEL = {
-    "placed": "Order received", "preparing": "Being prepared", "ready": "Ready!",
+    "placed": "Order received", "accepted": "Order accepted", "preparing": "Being prepared", "ready": "Ready!",
     "served": "Served", "cancelled": "Cancelled",
 }
-NEXT_STATUS = {"placed": "preparing", "preparing": "ready", "ready": "served"}
-NEXT_LABEL = {"placed": "Start preparing", "preparing": "Mark ready", "ready": "Mark served"}
-FLOW = ["placed", "preparing", "ready", "served"]
-ACTIVE = ("placed", "preparing", "ready")
+NEXT_STATUS = {"placed": "accepted", "accepted": "preparing", "preparing": "ready", "ready": "served"}
+NEXT_LABEL = {"placed": "Accept order", "accepted": "Start preparing", "preparing": "Mark ready", "ready": "Mark served"}
+FLOW = ["placed", "accepted", "preparing", "ready", "served"]
+ACTIVE = ("placed", "accepted", "preparing", "ready")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','staff')));
+  role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')),
+  active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🍽️',
   sort INTEGER NOT NULL DEFAULT 0);
@@ -72,7 +74,10 @@ CREATE TABLE IF NOT EXISTS tables (
   active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL, number INTEGER NOT NULL,
-  table_id INTEGER NOT NULL REFERENCES tables(id), customer_name TEXT, note TEXT,
+  table_id INTEGER REFERENCES tables(id), order_type TEXT NOT NULL DEFAULT 'dine_in'
+    CHECK (order_type IN ('dine_in','online')),
+  fulfillment TEXT NOT NULL DEFAULT 'table' CHECK (fulfillment IN ('table','pickup','delivery')),
+  customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT,
   status TEXT NOT NULL DEFAULT 'placed', payment_status TEXT NOT NULL DEFAULT 'unpaid',
   payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT);
@@ -83,10 +88,21 @@ CREATE TABLE IF NOT EXISTS calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL REFERENCES tables(id),
   kind TEXT NOT NULL CHECK (kind IN ('waiter','bill')), status TEXT NOT NULL DEFAULT 'open',
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS order_status_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  status TEXT NOT NULL, changed_at TEXT NOT NULL,
+  changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS payment_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  method TEXT NOT NULL, amount INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'paid', received_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_o_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_o_table ON orders(table_id, payment_status);
 CREATE INDEX IF NOT EXISTS idx_o_created ON orders(created_at);
 CREATE INDEX IF NOT EXISTS idx_oi_order ON order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_history_order ON order_status_history(order_id, id);
 """
 
 DEFAULT_USERS = [
@@ -117,12 +133,77 @@ def close_db(_exc):
 
 def init_db():
     db = sqlite3.connect(DB_PATH)
+    db.execute("PRAGMA foreign_keys = OFF")
     db.executescript(SCHEMA)
+
+    user_columns = {r[1] for r in db.execute("PRAGMA table_info(users)")}
+    user_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+    if "active" not in user_columns or "'kitchen'" not in user_sql:
+        db.execute(
+            "CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
+            "password_hash TEXT NOT NULL, full_name TEXT NOT NULL, "
+            "role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')), "
+            "active INTEGER NOT NULL DEFAULT 1)"
+        )
+        db.execute(
+            "INSERT INTO users_new (id,username,password_hash,full_name,role,active) "
+            "SELECT id,username,password_hash,full_name,role,1 FROM users"
+        )
+        db.execute("DROP TABLE users")
+        db.execute("ALTER TABLE users_new RENAME TO users")
+
+    order_columns = {r[1]: r for r in db.execute("PRAGMA table_info(orders)")}
+    table_required = order_columns["table_id"][3] == 1
+    expected_order_columns = {
+        "order_type", "fulfillment", "customer_phone", "delivery_address"
+    }
+    if table_required or not expected_order_columns.issubset(order_columns):
+        db.execute(
+            "CREATE TABLE orders_new ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL, number INTEGER NOT NULL, "
+            "table_id INTEGER REFERENCES tables(id), "
+            "order_type TEXT NOT NULL DEFAULT 'dine_in' CHECK (order_type IN ('dine_in','online')), "
+            "fulfillment TEXT NOT NULL DEFAULT 'table' CHECK (fulfillment IN ('table','pickup','delivery')), "
+            "customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT, "
+            "status TEXT NOT NULL DEFAULT 'placed', payment_status TEXT NOT NULL DEFAULT 'unpaid', "
+            "payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT)"
+        )
+        db.execute(
+            "INSERT INTO orders_new (id,public_id,number,table_id,order_type,fulfillment,customer_name,"
+            "customer_phone,delivery_address,note,status,payment_status,payment_method,subtotal,tax,total,"
+            "created_at,updated_at,paid_at) "
+            "SELECT id,public_id,number,table_id,'dine_in','table',customer_name,NULL,NULL,note,status,"
+            "payment_status,payment_method,subtotal,tax,total,created_at,updated_at,paid_at FROM orders"
+        )
+        db.execute("DROP TABLE orders")
+        db.execute("ALTER TABLE orders_new RENAME TO orders")
+
+    db.executescript(
+        "CREATE INDEX IF NOT EXISTS idx_o_status ON orders(status);"
+        "CREATE INDEX IF NOT EXISTS idx_o_table ON orders(table_id,payment_status);"
+        "CREATE INDEX IF NOT EXISTS idx_o_created ON orders(created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_oi_order ON order_items(order_id);"
+        "CREATE INDEX IF NOT EXISTS idx_o_mode_status ON orders(order_type,status);"
+        "CREATE INDEX IF NOT EXISTS idx_history_order ON order_status_history(order_id,id);"
+    )
+    db.execute(
+        "INSERT INTO order_status_history(order_id,status,changed_at) "
+        "SELECT o.id,o.status,o.created_at FROM orders o "
+        "WHERE NOT EXISTS (SELECT 1 FROM order_status_history h WHERE h.order_id=o.id)"
+    )
+    db.execute(
+        "INSERT INTO payment_records(order_id,method,amount,status,received_at) "
+        "SELECT o.id,COALESCE(o.payment_method,'unknown'),o.total,'paid',o.paid_at "
+        "FROM orders o WHERE o.payment_status='paid' AND o.paid_at IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM payment_records p WHERE p.order_id=o.id)"
+    )
     if db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         for u, p, n, r in DEFAULT_USERS:
             db.execute("INSERT INTO users (username,password_hash,full_name,role) VALUES (?,?,?,?)",
                        (u, generate_password_hash(p), n, r))
     db.commit()
+    db.execute("PRAGMA foreign_keys = ON")
     db.close()
 
 
@@ -237,8 +318,16 @@ def login_required(*roles):
     def deco(fn):
         @wraps(fn)
         def wrapper(*a, **kw):
-            if "uid" not in session:
+            uid = session.get("uid")
+            if not uid:
                 return redirect(url_for("login", next=request.path))
+            user = get_db().execute(
+                "SELECT role,full_name,active FROM users WHERE id=?", (uid,)
+            ).fetchone()
+            if not user or not user["active"]:
+                session.clear()
+                return redirect(url_for("login", next=request.path))
+            session["role"], session["full_name"] = user["role"], user["full_name"]
             if roles and session.get("role") not in roles:
                 abort(403)
             return fn(*a, **kw)
@@ -255,7 +344,8 @@ def get_table(token):
 
 def order_by_pid(pid):
     o = get_db().execute(
-        "SELECT o.*, t.name AS table_name FROM orders o JOIN tables t ON t.id=o.table_id "
+        "SELECT o.*, COALESCE(t.name,'Online order') AS table_name "
+        "FROM orders o LEFT JOIN tables t ON t.id=o.table_id "
         "WHERE o.public_id=?", (pid,)).fetchone()
     if not o:
         abort(404, "Order not found.")
@@ -278,6 +368,18 @@ def safe_back(default="kitchen"):
 
 
 # -------------------------------------------------------------- customer
+def catalogue():
+    db = get_db()
+    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
+    items = db.execute("SELECT * FROM items ORDER BY sort, name").fetchall()
+    grouped = []
+    for category in cats:
+        category_items = [item for item in items if item["category_id"] == category["id"]]
+        if category_items:
+            grouped.append((category, category_items))
+    return grouped
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -286,34 +388,52 @@ def index():
 @app.route("/t/<token>")
 def menu(token):
     table = get_table(token)
-    db = get_db()
-    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
-    items = db.execute("SELECT * FROM items ORDER BY sort, name").fetchall()
-    grouped = []
-    for c in cats:
-        its = [i for i in items if i["category_id"] == c["id"]]
-        if its:
-            grouped.append((c, its))
-    return render_template("menu.html", table=table, grouped=grouped)
+    return render_template("menu.html", table=table, grouped=catalogue(), order_mode="dine_in")
 
 
-@app.route("/t/<token>/order", methods=["POST"])
-def place_order(token):
-    table = get_table(token)
-    data = request.get_json(silent=True) or {}
+@app.route("/online")
+def online_menu():
+    return render_template("menu.html", table=None, grouped=catalogue(), order_mode="online")
+
+
+def create_order(order_type, table, data):
     raw = data.get("items")
     if not isinstance(raw, list) or not raw or len(raw) > 40:
-        return jsonify(ok=False, error="Your cart is empty."), 400
+        return {"ok": False, "error": "Your cart is empty."}, 400
 
     wanted = {}
     for line in raw:
         try:
             iid, qty = int(line["id"]), int(line["qty"])
         except (KeyError, TypeError, ValueError):
-            return jsonify(ok=False, error="Invalid cart. Please refresh and try again."), 400
+            return {"ok": False, "error": "Invalid cart. Please refresh and try again."}, 400
         if not 1 <= qty <= 20:
-            return jsonify(ok=False, error="Quantity must be between 1 and 20."), 400
+            return {"ok": False, "error": "Quantity must be between 1 and 20."}, 400
         wanted[iid] = min(20, wanted.get(iid, 0) + qty)
+
+    name = str(data.get("name") or "").strip()[:60]
+    phone, address = None, None
+    fulfillment, payment_method = "table", None
+    if order_type == "online":
+        phone = str(data.get("phone") or "").strip()[:30]
+        digits = re.sub(r"\D", "", phone)
+        fulfillment = str(data.get("fulfillment") or "")
+        payment_method = str(data.get("payment_method") or "")
+        address = str(data.get("address") or "").strip()[:300] or None
+        if not name:
+            return {"ok": False, "error": "Enter your name to continue."}, 400
+        if not 7 <= len(digits) <= 15:
+            return {"ok": False, "error": "Enter a valid contact number."}, 400
+        if fulfillment not in ("pickup", "delivery"):
+            return {"ok": False, "error": "Choose pickup or delivery."}, 400
+        if fulfillment == "delivery" and not address:
+            return {"ok": False, "error": "Enter a delivery address."}, 400
+        if payment_method not in ("counter", "cod"):
+            return {"ok": False, "error": "Choose a supported payment method."}, 400
+        if fulfillment == "pickup" and payment_method == "cod":
+            return {"ok": False, "error": "Cash on delivery is only available for delivery orders."}, 400
+        if fulfillment == "delivery" and payment_method != "cod":
+            return {"ok": False, "error": "Choose cash on delivery for a delivery order."}, 400
 
     db = get_db()
     q = ",".join("?" * len(wanted))
@@ -323,29 +443,50 @@ def place_order(token):
     if missing or gone:
         msg = "Sorry, not available right now: " + ", ".join(gone) if gone else \
             "Some items were removed from the menu. Please refresh."
-        return jsonify(ok=False, error=msg), 409
+        return {"ok": False, "error": msg}, 409
 
-    if rate_limited(f"table{table['id']}"):
-        return jsonify(ok=False, error="Too many orders from this table. Please call the staff."), 429
+    limit_key = f"table{table['id']}" if table else f"online:{request.remote_addr or 'unknown'}"
+    if rate_limited(limit_key):
+        message = "Too many orders from this table. Please call the staff." if table else \
+            "Too many online orders from this connection. Please try again later."
+        return {"ok": False, "error": message}, 429
 
-    name = str(data.get("name") or "").strip()[:60]
     note = str(data.get("note") or "").strip()[:300]
     subtotal = sum(rows[i]["price"] * n for i, n in wanted.items())   # prices come from DB only
     tax = calc_tax(subtotal)
     ts, pid = now(), secrets.token_urlsafe(9)
     cur = db.execute(
-        "INSERT INTO orders (public_id, number, table_id, customer_name, note, status, payment_status,"
-        " subtotal, tax, total, created_at, updated_at) VALUES (?, "
+        "INSERT INTO orders (public_id, number, table_id, order_type, fulfillment, customer_name, customer_phone, "
+        "delivery_address, note, status, payment_status, payment_method, subtotal, tax, total, created_at, updated_at) "
+        "VALUES (?, "
         "(SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE substr(created_at,1,10)=?),"
-        " ?,?,?, 'placed','unpaid', ?,?,?,?,?)",
-        (pid, ts[:10], table["id"], name, note, subtotal, tax, subtotal + tax, ts, ts))
+        " ?,?,?,?,?,?,?,'placed','unpaid',?,?,?,?,?,?)",
+        (pid, ts[:10], table["id"] if table else None, order_type, fulfillment, name, phone, address,
+         note, payment_method, subtotal, tax, subtotal + tax, ts, ts))
     for i, n in wanted.items():
         r = rows[i]
         db.execute("INSERT INTO order_items (order_id,item_id,name,price,qty,veg) VALUES (?,?,?,?,?,?)",
                    (cur.lastrowid, i, r["name"], r["price"], n, r["veg"]))
+    db.execute("INSERT INTO order_status_history(order_id,status,changed_at) VALUES (?, 'placed', ?)",
+               (cur.lastrowid, ts))
     number = db.execute("SELECT number FROM orders WHERE id=?", (cur.lastrowid,)).fetchone()[0]
     db.commit()
-    return jsonify(ok=True, pid=pid, number=number, url=url_for("order_status", pid=pid))
+    return {"ok": True, "pid": pid, "number": number, "url": url_for("order_status", pid=pid)}, 200
+
+
+@app.route("/t/<token>/order", methods=["POST"])
+def place_order(token):
+    table = get_table(token)
+    data = request.get_json(silent=True)
+    result, status = create_order("dine_in", table, data if isinstance(data, dict) else {})
+    return jsonify(result), status
+
+
+@app.route("/online/order", methods=["POST"])
+def place_online_order():
+    data = request.get_json(silent=True)
+    result, status = create_order("online", None, data if isinstance(data, dict) else {})
+    return jsonify(result), status
 
 
 @app.route("/t/<token>/call", methods=["POST"])
@@ -367,9 +508,13 @@ def call_staff(token):
 @app.route("/o/<pid>")
 def order_status(pid):
     o = order_by_pid(pid)
-    t = get_db().execute("SELECT token FROM tables WHERE id=?", (o["table_id"],)).fetchone()
+    t = get_db().execute("SELECT token FROM tables WHERE id=?", (o["table_id"],)).fetchone() \
+        if o["table_id"] else None
+    history = get_db().execute(
+        "SELECT status,changed_at FROM order_status_history WHERE order_id=? ORDER BY id",
+        (o["id"],)).fetchall()
     return render_template("order_status.html", o=o, lines=items_for([o["id"]]).get(o["id"], []),
-                           token=t["token"])
+                           token=t["token"] if t else None, history=history)
 
 
 @app.route("/o/<pid>/json")
@@ -386,7 +531,10 @@ def order_cancel(pid):
               "Please ask the staff.", "error")
     else:
         db = get_db()
-        db.execute("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", (now(), o["id"]))
+        ts = now()
+        db.execute("UPDATE orders SET status='cancelled', updated_at=? WHERE id=?", (ts, o["id"]))
+        db.execute("INSERT INTO order_status_history(order_id,status,changed_at,changed_by) VALUES (?,?,?,?)",
+                   (o["id"], "cancelled", ts, session.get("uid")))
         db.commit()
         flash("Order cancelled.", "ok")
     return redirect(url_for("order_status", pid=pid))
@@ -403,12 +551,14 @@ def login():
     if request.method == "POST":
         user = get_db().execute("SELECT * FROM users WHERE username=?",
                                 (request.form.get("username", "").strip(),)).fetchone()
-        if user and check_password_hash(user["password_hash"], request.form.get("password", "")):
+        if user and user["active"] and check_password_hash(user["password_hash"], request.form.get("password", "")):
             session.clear()
             session.update(uid=user["id"], full_name=user["full_name"], role=user["role"])
             nxt = request.args.get("next", "")
             if not nxt.startswith("/") or nxt.startswith("//"):
-                nxt = url_for("admin_home" if user["role"] == "admin" else "kitchen")
+                nxt = url_for({
+                    "admin": "admin_home", "waiter": "floor",
+                }.get(user["role"], "kitchen"))
             return redirect(nxt)
         flash("Wrong username or password.", "error")
         return render_template("login.html"), 401
@@ -424,38 +574,54 @@ def logout():
 def active_orders():
     db = get_db()
     orders = db.execute(
-        "SELECT o.*, t.name AS table_name FROM orders o JOIN tables t ON t.id=o.table_id "
-        "WHERE o.status IN ('placed','preparing','ready') ORDER BY o.id").fetchall()
+        "SELECT o.*, COALESCE(t.name,'Online') AS table_name FROM orders o "
+        "LEFT JOIN tables t ON t.id=o.table_id "
+        "WHERE o.status IN ('placed','accepted','preparing','ready') ORDER BY o.id").fetchall()
     return orders, items_for([o["id"] for o in orders])
 
 
 @app.route("/kitchen")
-@login_required()
+@login_required("admin", "staff", "kitchen")
 def kitchen():
     orders, lines = active_orders()
-    return render_template("kitchen.html", orders=orders, lines=lines)
+    return render_template("kitchen.html", orders=orders, lines=lines,
+                           can_serve=session.get("role") in ("admin", "staff"))
 
 
 @app.route("/kitchen/feed")
-@login_required()
+@login_required("admin", "staff", "kitchen")
 def kitchen_feed():
     orders, lines = active_orders()
-    return render_template("_kitchen_orders.html", orders=orders, lines=lines, back="kitchen")
+    return render_template("_kitchen_orders.html", orders=orders, lines=lines, back="kitchen",
+                           can_serve=session.get("role") in ("admin", "staff"))
 
 
 @app.route("/order/<int:oid>/status", methods=["POST"])
-@login_required()
+@login_required("admin", "staff", "kitchen", "waiter")
 def set_status(oid):
     db = get_db()
     o = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     if not o:
         abort(404)
     new = request.form.get("status", "")
-    ok = NEXT_STATUS.get(o["status"]) == new or (new == "cancelled" and o["status"] in ("placed", "preparing"))
+    role = session.get("role")
+    if role in ("admin", "staff"):
+        ok = NEXT_STATUS.get(o["status"]) == new or \
+            (o["status"] == "placed" and new == "preparing") or \
+            (new == "cancelled" and o["status"] in ("placed", "accepted", "preparing"))
+    elif role == "kitchen":
+        ok = (o["status"] == "placed" and new in ("accepted", "preparing")) or \
+            (o["status"] == "accepted" and new == "preparing") or \
+            (o["status"] == "preparing" and new == "ready")
+    else:
+        ok = o["status"] == "ready" and new == "served"
     if not ok:
         flash("That change is not allowed for this order.", "error")
     else:
-        db.execute("UPDATE orders SET status=?, updated_at=? WHERE id=?", (new, now(), oid))
+        ts = now()
+        db.execute("UPDATE orders SET status=?, updated_at=? WHERE id=?", (new, ts, oid))
+        db.execute("INSERT INTO order_status_history(order_id,status,changed_at,changed_by) VALUES (?,?,?,?)",
+                   (oid, new, ts, session.get("uid")))
         db.commit()
     return redirect(safe_back())
 
@@ -465,31 +631,41 @@ def floor_data():
     tables = db.execute("SELECT * FROM tables WHERE active=1 ORDER BY id").fetchall()
     open_by = {r["table_id"]: r for r in db.execute(
         "SELECT table_id, COUNT(*) n, SUM(total) amt FROM orders "
-        "WHERE payment_status='unpaid' AND status!='cancelled' GROUP BY table_id")}
+        "WHERE table_id IS NOT NULL AND payment_status='unpaid' AND status!='cancelled' GROUP BY table_id")}
     calls = {}
     for c in db.execute("SELECT * FROM calls WHERE status='open' ORDER BY id"):
         calls.setdefault(c["table_id"], []).append(c)
-    return tables, open_by, calls
+    ready = db.execute(
+        "SELECT o.*, COALESCE(t.name,'Online') AS table_name FROM orders o "
+        "LEFT JOIN tables t ON t.id=o.table_id WHERE o.status='ready' ORDER BY o.updated_at"
+    ).fetchall()
+    ready_lines = items_for([o["id"] for o in ready])
+    return tables, open_by, calls, ready, ready_lines
 
 
 @app.route("/floor")
-@login_required()
+@login_required("admin", "staff", "waiter")
 def floor():
-    tables, open_by, calls = floor_data()
-    return render_template("floor.html", tables=tables, open_by=open_by, calls=calls)
+    tables, open_by, calls, ready, ready_lines = floor_data()
+    return render_template("floor.html", tables=tables, open_by=open_by, calls=calls,
+                           ready=ready, ready_lines=ready_lines)
 
 
 @app.route("/floor/feed")
-@login_required()
+@login_required("admin", "staff", "waiter")
 def floor_feed():
-    tables, open_by, calls = floor_data()
-    return render_template("_floor_tables.html", tables=tables, open_by=open_by, calls=calls)
+    tables, open_by, calls, ready, ready_lines = floor_data()
+    return render_template("_floor_tables.html", tables=tables, open_by=open_by, calls=calls,
+                           ready=ready, ready_lines=ready_lines)
 
 
 @app.route("/call/<int:cid>/done", methods=["POST"])
-@login_required()
+@login_required("admin", "staff", "waiter")
 def call_done(cid):
     db = get_db()
+    call = db.execute("SELECT * FROM calls WHERE id=?", (cid,)).fetchone()
+    if not call:
+        abort(404)
     db.execute("UPDATE calls SET status='done' WHERE id=?", (cid,))
     db.commit()
     return redirect(url_for("floor"))
@@ -502,7 +678,7 @@ def unpaid_orders(table_id):
 
 
 @app.route("/bill/<int:table_id>")
-@login_required()
+@login_required("admin", "staff", "waiter")
 def bill(table_id):
     table = get_db().execute("SELECT * FROM tables WHERE id=?", (table_id,)).fetchone()
     if not table:
@@ -523,7 +699,7 @@ def bill(table_id):
 
 
 @app.route("/bill/<int:table_id>/pay", methods=["POST"])
-@login_required()
+@login_required("admin", "staff", "waiter")
 def bill_pay(table_id):
     method = request.form.get("method", "")
     if method not in ("cash", "upi", "card"):
@@ -534,13 +710,41 @@ def bill_pay(table_id):
         flash("Nothing to pay for this table.", "error")
         return redirect(url_for("floor"))
     ts = now()
-    db.execute("UPDATE orders SET payment_status='paid', payment_method=?, paid_at=? "
-               "WHERE table_id=? AND payment_status='unpaid' AND status!='cancelled'",
-               (method, ts, table_id))
+    for order in orders:
+        db.execute("UPDATE orders SET payment_status='paid', payment_method=?, paid_at=? WHERE id=?",
+                   (method, ts, order["id"]))
+        db.execute("INSERT INTO payment_records(order_id,method,amount,status,received_at) "
+                   "VALUES (?,?,?,'paid',?)", (order["id"], method, order["total"], ts))
     db.execute("UPDATE calls SET status='done' WHERE table_id=? AND kind='bill'", (table_id,))
     db.commit()
     flash(f"Payment received ({method.upper()}) - {money(sum(o['total'] for o in orders))}.", "ok")
     return redirect(url_for("floor"))
+
+
+@app.route("/admin/orders/<int:oid>/payment", methods=["POST"])
+@login_required("admin")
+def admin_order_payment(oid):
+    method = request.form.get("method", "")
+    if method not in ("cash", "upi", "card"):
+        abort(400, "Choose a valid received payment method.")
+    db = get_db()
+    order = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    if not order:
+        abort(404)
+    if order["status"] == "cancelled":
+        flash("Cancelled orders cannot be marked paid.", "error")
+    elif order["payment_status"] == "paid":
+        flash("This order is already paid.", "error")
+    else:
+        ts = now()
+        db.execute("UPDATE orders SET payment_status='paid',payment_method=?,paid_at=? WHERE id=?",
+                   (method, ts, oid))
+        db.execute(
+            "INSERT INTO payment_records(order_id,method,amount,status,received_at) VALUES (?,?,?,'paid',?)",
+            (oid, method, order["total"], ts))
+        db.commit()
+        flash(f"Payment marked received ({method.upper()}).", "ok")
+    return redirect(url_for("admin_orders"))
 
 
 # ----------------------------------------------------------------- admin
@@ -554,7 +758,7 @@ def admin_home():
         "orders": one("SELECT COUNT(*) FROM orders WHERE substr(created_at,1,10)=? AND status!='cancelled'", today),
         "revenue": one("SELECT COALESCE(SUM(total),0) FROM orders WHERE substr(paid_at,1,10)=? AND payment_status='paid'", today),
         "unpaid": one("SELECT COALESCE(SUM(total),0) FROM orders WHERE payment_status='unpaid' AND status!='cancelled'"),
-        "active": one("SELECT COUNT(*) FROM orders WHERE status IN ('placed','preparing','ready')"),
+        "active": one("SELECT COUNT(*) FROM orders WHERE status IN ('placed','accepted','preparing','ready')"),
     }
     top = db.execute(
         "SELECT oi.name, SUM(oi.qty) q, SUM(oi.qty*oi.price) amt FROM order_items oi "
@@ -568,6 +772,68 @@ def admin_home():
         days.append((d[5:], rev))
     peak = max([r for _, r in days] + [1])
     return render_template("admin_home.html", stats=stats, top=top, days=days, peak=peak)
+
+
+@app.route("/admin/staff", methods=["GET", "POST"])
+@login_required("admin")
+def admin_staff():
+    db = get_db()
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "add":
+            username = request.form.get("username", "").strip()
+            full_name = request.form.get("full_name", "").strip()[:80]
+            password = request.form.get("password", "")
+            role = request.form.get("role", "")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
+                flash("Username must be 3–32 letters, numbers, dots, underscores or hyphens.", "error")
+            elif not full_name:
+                flash("Enter the staff member's name.", "error")
+            elif len(password) < 10:
+                flash("Use a password with at least 10 characters.", "error")
+            elif role not in ("admin", "staff", "kitchen", "waiter"):
+                flash("Choose a valid staff role.", "error")
+            else:
+                try:
+                    db.execute(
+                        "INSERT INTO users (username,password_hash,full_name,role) VALUES (?,?,?,?)",
+                        (username, generate_password_hash(password), full_name, role))
+                    db.commit()
+                    flash("Staff account created.", "ok")
+                except sqlite3.IntegrityError:
+                    flash("That username is already in use.", "error")
+        elif action in ("toggle", "role"):
+            try:
+                uid = int(request.form.get("id", ""))
+            except ValueError:
+                abort(400, "Invalid staff account.")
+            user = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not user:
+                abort(404, "Staff account not found.")
+            new_role = request.form.get("role", user["role"])
+            disabling = action == "toggle" and user["active"]
+            changing_admin = user["role"] == "admin" and (
+                disabling or (action == "role" and new_role != "admin"))
+            if uid == session.get("uid") and (disabling or new_role != "admin"):
+                flash("You cannot deactivate or demote your own account.", "error")
+            elif changing_admin and db.execute(
+                    "SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0] <= 1:
+                flash("Keep at least one active manager account.", "error")
+            elif action == "toggle":
+                db.execute("UPDATE users SET active=1-active WHERE id=?", (uid,))
+                db.commit()
+                flash("Staff account status updated.", "ok")
+            elif new_role not in ("admin", "staff", "kitchen", "waiter"):
+                flash("Choose a valid staff role.", "error")
+            else:
+                db.execute("UPDATE users SET role=? WHERE id=?", (new_role, uid))
+                db.commit()
+                flash("Staff role updated.", "ok")
+        return redirect(url_for("admin_staff"))
+    users = db.execute(
+        "SELECT id,username,full_name,role,active FROM users ORDER BY full_name,username"
+    ).fetchall()
+    return render_template("admin_staff.html", users=users)
 
 
 @app.route("/admin/menu")
@@ -697,7 +963,7 @@ def admin_tables():
         if action == "add":
             name = request.form.get("name", "").strip()[:30]
             if name:
-                db.execute("INSERT INTO tables (name, token) VALUES (?,?)", (name, secrets.token_hex(5)))
+                db.execute("INSERT INTO tables (name, token) VALUES (?,?)", (name, secrets.token_urlsafe(24)))
                 flash("Table added.", "ok")
             else:
                 flash("Table name is required.", "error")
@@ -746,9 +1012,9 @@ def orders_query():
     if status in STATUS_LABEL:
         where.append("o.status=?")
         args.append(status)
-    sql = ("SELECT o.*, t.name AS table_name, "
+    sql = ("SELECT o.*, COALESCE(t.name,'Online') AS table_name, "
            "(SELECT GROUP_CONCAT(qty || '× ' || name, ', ') FROM order_items WHERE order_id=o.id) AS summary "
-           "FROM orders o JOIN tables t ON t.id=o.table_id "
+           "FROM orders o LEFT JOIN tables t ON t.id=o.table_id "
            + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY o.id DESC LIMIT 500")
     return get_db().execute(sql, args).fetchall(), day, status
 
@@ -766,17 +1032,31 @@ def admin_orders_csv():
     rows, _, _ = orders_query()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Order", "Created", "Table", "Customer", "Status", "Payment", "Method",
-                "Subtotal", "Tax", "Total", "Items", "Note"])
+    w.writerow(["Order", "Created", "Type", "Table/Fulfillment", "Customer", "Phone",
+                "Status", "Payment", "Method", "Subtotal", "Tax", "Total", "Items", "Note"])
     for r in rows:
         def safe(v):  # stop spreadsheet formula injection from customer-typed text
             v = "" if v is None else str(v)
             return "'" + v if v[:1] in "=+-@" else v
-        w.writerow([f"#{r['number']}", r["created_at"], r["table_name"], safe(r["customer_name"]),
+        location = r["table_name"] if r["order_type"] == "dine_in" else r["fulfillment"]
+        w.writerow([f"#{r['number']}", r["created_at"], r["order_type"], location,
+                    safe(r["customer_name"]), safe(r["customer_phone"]),
                     r["status"], r["payment_status"], r["payment_method"] or "",
                     r["subtotal"] / 100, r["tax"] / 100, r["total"] / 100, safe(r["summary"]), safe(r["note"])])
     return Response(buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": "attachment; filename=orders.csv"})
+
+
+@app.route("/admin/payments")
+@login_required("admin")
+def admin_payments():
+    rows = get_db().execute(
+        "SELECT p.*,o.number,o.order_type,o.fulfillment,o.customer_name,"
+        "COALESCE(t.name,'Online') AS table_name "
+        "FROM payment_records p JOIN orders o ON o.id=p.order_id "
+        "LEFT JOIN tables t ON t.id=o.table_id ORDER BY p.id DESC LIMIT 500"
+    ).fetchall()
+    return render_template("admin_payments.html", rows=rows)
 
 
 @app.errorhandler(400)
