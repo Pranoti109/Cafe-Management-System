@@ -11,7 +11,7 @@
   @media print{.bar{display:none}body{padding:0}}
 </style></head>
 <body>
-<div class="bar"><button onclick="window.print()">🖨 Print</button> &nbsp;<a href="{{ url_for('admin_tables') }}">← Back</a></div>
+<div class="bar"><button class="btn" onclick="window.print()">🖨 Print</button> &nbsp;<a href="{{ url_for('admin_tables') }}">← Back</a></div>
 <div class="grid">
   {% for t in tables %}
   <div class="card">

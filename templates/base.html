@@ -5,15 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf" content="{{ csrf_token() }}">
   <title>{% block title %}Home{% endblock %} · {{ RESTAURANT_NAME }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
   {% block head %}{% endblock %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='mishti-full-1') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='mishti-full-4') }}">
 </head>
 <body {% block bodyattrs %}{% endblock %}>
+{% block topbar %}
 {% if role %}
 <header class="topbar">
   <div class="wrap bar">
     <a class="brand" href="{{ url_for('index') }}">🍛 {{ RESTAURANT_NAME }}</a>
     <nav>
+      {% if role == 'customer' %}
+        <a href="{{ url_for('customer_dashboard') }}">My orders</a>
+        <a href="{{ url_for('online_menu') }}">Order online</a>
+      {% endif %}
       {% if role in ('admin','staff','kitchen') %}<a href="{{ url_for('kitchen') }}">Kitchen</a>{% endif %}
       {% if role in ('admin','staff','waiter') %}<a href="{{ url_for('floor') }}">Service</a>{% endif %}
       {% if role == 'admin' %}
@@ -26,18 +34,20 @@
       {% endif %}
       <form method="post" action="{{ url_for('logout') }}" class="inline">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <button class="linkbtn" type="submit">Logout</button>
+        <button class="linkbtn mc-btn mc-btn--outline" type="submit">Logout</button>
       </form>
     </nav>
   </div>
 </header>
 {% endif %}
+{% endblock %}
 <main class="wrap {% block mainclass %}{% endblock %}">
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
+<script src="{{ url_for('static', filename='js/forms.js', v='mishti-forms-1') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -1,8 +1,9 @@
 # Mishti Cafe - QR Table Ordering & Restaurant Management
 
 Customers can order at a table using its QR code or place an online pickup/delivery order.
-Kitchen and service staff have separate role-based work areas, while managers administer
-the menu, tables, staff accounts, orders and recorded payments. No customer app or login is required.
+Customer accounts are optional and provide an order-history dashboard; registration is customer-only.
+Kitchen and service staff have separate role-based work areas, while managers administer the menu,
+tables, staff accounts, orders and recorded payments. No customer app or login is required to order.
 
 **Stack:** Python, Flask, SQLite, Pillow, qrcode. No build step.
 
@@ -35,7 +36,7 @@ must be changed before deployment.
 CUSTOMER (phone)                      KITCHEN / WAITER                    OWNER (admin)
 ----------------                      ----------------                    -------------
 Scan table QR  -> /t/<token>
-Browse menu (search, veg filter)
+Browse menu (search, category tabs, grid/list layouts)
 Add to cart, add a note
 Place order  ------------------->     /kitchen  new order appears
                                       Accept -> Preparing -> Ready
@@ -56,6 +57,10 @@ Order online: pickup or delivery ->   Kitchen + service feed
 
 | URL | Who | What |
 |-----|-----|------|
+| `/` | everyone | Welcome page with customer login and registration |
+| `/login` | customer, staff, admin | Role-selected sign in; redirects to the matching dashboard |
+| `/register` | public | Customer-only account registration |
+| `/customer` | customer | Account order history and tracking links |
 | `/t/<token>` | customer | Menu, cart, call waiter, ask bill (the QR opens this) |
 | `/online` | customer | Menu and checkout without a dine-in table |
 | `/online/order` | customer | Validated pickup/delivery order creation |
@@ -72,7 +77,7 @@ Order online: pickup or delivery ->   Kitchen + service feed
 
 ## Set up your real restaurant
 
-1. Log in as `admin`, open **Menu**, add categories and dishes (or delete the demo ones).
+1. Log in as `admin`, open **Menu**, add categories and dishes (or delete the demo ones). Uploaded dish photos take precedence over the bundled Unsplash category fallbacks.
 2. Open **Tables**, add your tables, click **Print all QR codes** and stick one on each table.
 3. For QR codes that work on customers' phones, set the public address first, otherwise
    they point to `localhost`:
@@ -93,7 +98,7 @@ Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default
 - Prices and totals are calculated on the server from the database. The browser cannot change them.
 - Sold-out or deleted items are rejected at checkout.
 - Each QR token is random, order links are unguessable, and customers only see their own order.
-- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), safe login redirects.
+- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), role-specific login redirects.
 - Image upload validation and re-encoding, upload size cap, per-table order limit (stops spam).
 - CSV export neutralises spreadsheet-formula text typed by customers.
 - Table IDs are resolved server-side from random QR tokens; online orders have no table ID.

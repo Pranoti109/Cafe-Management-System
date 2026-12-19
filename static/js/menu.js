@@ -57,9 +57,8 @@
       st.querySelector('.q').textContent = q;
     });
     var t = totals();
-    $('cartBar').hidden = t.count === 0;
     $('cartCount').textContent = t.count;
-    $('cartTotal').textContent = inr(t.sub);
+    $('openCart').setAttribute('aria-label', 'Open shopping cart, ' + t.count + (t.count === 1 ? ' item' : ' items'));
     if (!$('sheet').hidden) renderSheet();
     if (t.count === 0 && !$('sheet').hidden) closeSheet();
   }
@@ -114,6 +113,22 @@
     }).then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Server error.' }; }); });
   }
 
+  function showOrderError(message) {
+    var text = message.toLowerCase(), field = null;
+    if (/mobile|contact number|phone/.test(text)) field = $('custPhone');
+    else if (/delivery address|address/.test(text)) field = $('custAddress');
+    else if (/name/.test(text)) field = $('custName');
+    else if (/pickup or delivery/.test(text)) field = $('fulfillment');
+    else if (/payment/.test(text)) field = $('paymentMethod');
+    if (field && window.MishtiForms) {
+      window.MishtiForms.setFieldError(field, message);
+      $('cartErr').hidden = true;
+      return;
+    }
+    $('cartErr').textContent = message;
+    $('cartErr').hidden = false;
+  }
+
   // ---- item buttons (event delegation)
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-act]');
@@ -134,7 +149,10 @@
     if (placing) return;
     var lines = Object.keys(cart).map(function (id) { return { id: parseInt(id, 10), qty: cart[id] }; });
     if (!lines.length) return;
-    placing = true; var btn = $('placeOrder'); btn.textContent = 'Placing…'; $('cartErr').hidden = true;
+    if (online && window.MishtiForms && !window.MishtiForms.validate($('sheet'))) return;
+    placing = true; var btn = $('placeOrder'), defaultLabel = btn.textContent;
+    btn.textContent = 'Placing…'; btn.disabled = true; btn.classList.add('is-loading');
+    btn.setAttribute('aria-busy', 'true'); $('cartErr').hidden = true;
     var payload = { items: lines, name: $('custName').value, note: $('custNote').value };
     var endpoint = '/t/' + encodeURIComponent(token) + '/order';
     if (online) {
@@ -152,12 +170,14 @@
         cart = {}; store(CART_KEY, cart);
         location.href = res.url;
       } else {
-        $('cartErr').textContent = res.error || 'Could not place the order.'; $('cartErr').hidden = false;
-        placing = false; btn.textContent = 'Place order';
+        showOrderError(res.error || 'Could not place the order.');
+        placing = false; btn.disabled = false; btn.classList.remove('is-loading');
+        btn.removeAttribute('aria-busy'); btn.textContent = defaultLabel;
       }
     }).catch(function () {
-      $('cartErr').textContent = 'No connection. Please try again.'; $('cartErr').hidden = false;
-      placing = false; btn.textContent = 'Place order';
+      showOrderError('No connection. Please try again.');
+      placing = false; btn.disabled = false; btn.classList.remove('is-loading');
+      btn.removeAttribute('aria-busy'); btn.textContent = defaultLabel;
     });
   };
 
@@ -181,25 +201,70 @@
       cod.hidden = !isDelivery;
       $('paymentMethod').querySelector('option[value="counter"]').hidden = isDelivery;
       $('paymentMethod').value = isDelivery ? 'cod' : 'counter';
+      if (window.MishtiForms) window.MishtiForms.refreshRequiredMarks();
     }
     fulfillment.addEventListener('change', updateFulfillment);
     updateFulfillment();
   }
 
-  // ---- search + veg filter
+  // ---- search + category and layout controls
+  var activeCategory = 'all';
   function applyFilter() {
-    var q = $('search').value.trim().toLowerCase(), vegOnly = $('vegOnly').checked, shown = 0;
-    document.querySelectorAll('.item').forEach(function (el) {
-      var hide = (vegOnly && el.dataset.veg !== '1') || (q && el.dataset.search.indexOf(q) === -1);
-      el.hidden = hide; if (!hide) shown++;
-    });
+    var q = $('search').value.trim().toLowerCase(), shown = 0;
     document.querySelectorAll('.cat').forEach(function (sec) {
-      sec.hidden = !sec.querySelector('.item:not([hidden])');
+      var selected = activeCategory === 'all' || sec.dataset.categoryId === activeCategory;
+      var hasVisible = false;
+      sec.querySelectorAll('.item').forEach(function (el) {
+        var matches = selected && (!q || el.dataset.search.indexOf(q) !== -1);
+        el.hidden = !matches;
+        if (matches) { shown++; hasVisible = true; }
+      });
+      sec.hidden = !selected || !hasVisible;
     });
-    $('noMatch').hidden = shown !== 0;
+    var noMatch = $('noMatch');
+    if (noMatch) noMatch.hidden = shown !== 0;
+    $('clearSearch').hidden = q.length === 0;
   }
   $('search').addEventListener('input', applyFilter);
-  $('vegOnly').addEventListener('change', applyFilter);
+  $('clearSearch').addEventListener('click', function () {
+    $('search').value = '';
+    applyFilter();
+    $('search').focus();
+  });
+  document.querySelectorAll('.menu-category').forEach(function (button) {
+    button.addEventListener('click', function () {
+      activeCategory = button.dataset.category;
+      document.querySelectorAll('.menu-category').forEach(function (tab) {
+        var active = tab === button;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-pressed', active);
+      });
+      applyFilter();
+    });
+  });
+  document.querySelectorAll('[data-layout]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var listView = button.dataset.layout === 'list';
+      var results = $('menuResults');
+      if (results) {
+        results.classList.toggle('list-view', listView);
+        results.classList.toggle('grid-view', !listView);
+      }
+      document.querySelectorAll('[data-layout]').forEach(function (toggle) {
+        var active = toggle === button;
+        toggle.classList.toggle('is-active', active);
+        toggle.setAttribute('aria-pressed', active);
+      });
+    });
+  });
+  document.querySelectorAll('.menu-photo').forEach(function (image) {
+    image.addEventListener('error', function () {
+      var fallback = image.dataset.fallback;
+      if (fallback && image.getAttribute('src') !== fallback) image.setAttribute('src', fallback);
+      else image.classList.add('photo-unavailable');
+    });
+  });
 
   render();
+  applyFilter();
 })();

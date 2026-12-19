@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}My orders{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Welcome, {{ me }}</h1>
+    <p class="muted">Your Mishti Cafe orders and their latest status.</p>
+  </div>
+  <a class="btn" href="{{ url_for('online_menu') }}">Order online</a>
+</div>
+
+<section class="card">
+  <h2>Order history</h2>
+  <div class="tablewrap">
+    <table class="tbl">
+      <thead><tr><th>Order</th><th>Type</th><th>Placed</th><th>Status</th><th>Total</th><th></th></tr></thead>
+      <tbody>
+      {% for order in orders %}
+        <tr>
+          <td>#{{ order.number }}</td>
+          <td>{{ 'Dine in · ' ~ order.order_location if order.order_type == 'dine_in' else order.fulfillment|title }}</td>
+          <td>{{ order.created_at|when }}</td>
+          <td>{{ CUSTOMER_LABEL.get(order.status, order.status|title) }}</td>
+          <td>{{ order.total|inr }}</td>
+          <td><a href="{{ url_for('order_status', pid=order.public_id) }}">Track order</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="center muted">No orders are linked to your account yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

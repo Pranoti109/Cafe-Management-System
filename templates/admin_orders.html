@@ -39,9 +39,11 @@
           {% if r.order_type == 'online' %}
           <form method="post" action="{{ url_for('admin_order_payment', oid=r.id) }}" class="payment-receive">
             <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-            <select name="method" aria-label="Received payment method for order {{ r.number }}">
-              <option value="cash">Cash received</option><option value="upi">UPI received</option><option value="card">Card received</option>
-            </select>
+            <label>Payment method
+              <select name="method" aria-label="Received payment method for order {{ r.number }}" required>
+                <option value="cash">Cash received</option><option value="upi">UPI received</option><option value="card">Card received</option>
+              </select>
+            </label>
             <button class="btn sm" type="submit">Mark received</button>
           </form>
           {% endif %}

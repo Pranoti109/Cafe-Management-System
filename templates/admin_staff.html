@@ -40,11 +40,13 @@
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <input type="hidden" name="action" value="role">
               <input type="hidden" name="id" value="{{ user.id }}">
-              <select name="role" aria-label="Role for {{ user.username }}">
-                {% for value, label in [('admin','Manager / Admin'),('staff','Legacy combined staff'),('kitchen','Kitchen'),('waiter','Waiter / Service')] %}
-                  <option value="{{ value }}" {{ 'selected' if user.role == value }}>{{ label }}</option>
-                {% endfor %}
-              </select>
+              <label class="inline-field-label">Role
+                <select name="role" aria-label="Role for {{ user.username }}" required>
+                  {% for value, label in [('admin','Manager / Admin'),('staff','Legacy combined staff'),('kitchen','Kitchen'),('waiter','Waiter / Service')] %}
+                    <option value="{{ value }}" {{ 'selected' if user.role == value }}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
               <button class="btn sm" type="submit">Save role</button>
             </form>
           </td>

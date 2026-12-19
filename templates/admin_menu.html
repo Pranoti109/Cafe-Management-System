@@ -10,7 +10,9 @@
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="add">
   <input name="emoji" maxlength="4" placeholder="🍕" class="emoji" aria-label="Emoji">
-  <input name="name" maxlength="40" placeholder="New category (e.g. Starters)" required>
+  <label class="inline-field-label">Category name
+    <input name="name" maxlength="40" placeholder="New category (e.g. Starters)" required>
+  </label>
   <button class="btn" type="submit">Add category</button>
 </form>
 
@@ -20,7 +22,9 @@
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="id" value="{{ c.id }}">
     <input name="emoji" value="{{ c.emoji }}" maxlength="4" class="emoji" aria-label="Emoji">
-    <input name="name" value="{{ c.name }}" maxlength="40" required aria-label="Category name">
+    <label class="inline-field-label">Category name
+      <input name="name" value="{{ c.name }}" maxlength="40" required>
+    </label>
     <button class="btn ghost sm" name="action" value="rename" type="submit">Save</button>
     <button class="btn ghost danger sm" name="action" value="delete" type="submit" onclick="return confirm('Delete this category?')">Delete</button>
   </form>

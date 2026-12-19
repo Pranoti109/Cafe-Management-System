@@ -42,7 +42,9 @@ def csrf(client, path="/"):
 
 def staff(user="admin", pwd="admin123"):
     c = portal.app.test_client()
-    r = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": user, "password": pwd})
+    login_type = "admin" if user == "admin" else "staff"
+    r = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": user, "password": pwd,
+                               "login_type": login_type})
     assert r.status_code == 302, r.data[:200]
     c.get("/kitchen")  # make sure a fresh token exists after login
     return c
@@ -79,12 +81,26 @@ class RestaurantTest(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_public_pages_and_menu(self):
         c = portal.app.test_client()
-        self.assertEqual(c.get("/").status_code, 200)
+        welcome = c.get("/")
+        self.assertEqual(welcome.status_code, 200)
+        self.assertIn(b"Login", welcome.data)
+        self.assertIn(b"Register", welcome.data)
+        self.assertIn(b"Taste of Togetherness", welcome.data)
         page = c.get(f"/t/{self.token}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Paneer Masala", page.data)
         self.assertIn(b"Sold out", page.data)
         self.assertEqual(c.get("/t/doesnotexist").status_code, 404)
+        online = c.get("/online")
+        self.assertEqual(online.status_code, 200)
+        self.assertIn(b"Explore Our Menu", online.data)
+        self.assertIn(b"All Items", online.data)
+        self.assertIn(b"Grid view", online.data)
+        self.assertIn(b"List view", online.data)
+        self.assertIn(b"Add to Cart", online.data)
+        self.assertNotIn(b"Veg only", online.data)
+        self.assertNotIn(b">Home</a>", online.data)
+        self.assertIn(b"menu-curry.jpg", online.data)
         self.assertEqual(c.get("/kitchen").status_code, 302)       # login required
         self.assertEqual(c.get("/admin").status_code, 302)
 
@@ -109,7 +125,7 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(c.get("/online").status_code, 200)
         body = {
             "items": [{"id": self.ids["Paneer Masala"], "qty": 2}],
-            "name": "Asha", "phone": "+91 98765 43210", "fulfillment": "pickup",
+            "name": "Asha", "phone": "9876543210", "fulfillment": "pickup",
             "address": "", "payment_method": "counter", "note": "No onion",
         }
         response = c.post("/online/order", json=body, headers={"X-CSRF-Token": token})
@@ -119,7 +135,7 @@ class RestaurantTest(unittest.TestCase):
         self.assertIsNone(order["table_id"])
         self.assertEqual(order["order_type"], "online")
         self.assertEqual(order["fulfillment"], "pickup")
-        self.assertEqual(order["customer_phone"], "+91 98765 43210")
+        self.assertEqual(order["customer_phone"], "9876543210")
         self.assertEqual(order["payment_status"], "unpaid")
         self.assertEqual(order["payment_method"], "counter")
         status = c.get(f"/o/{pid}")
@@ -156,6 +172,29 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) n FROM payment_records WHERE order_id=?", oid)[0]["n"], 1)
         self.assertIn(b"Online", admin.get("/admin/payments").data)
 
+    def test_online_checkout_requires_exactly_ten_ascii_digits(self):
+        cases = [
+            ("", "Mobile number is required."),
+            ("987654321", "Please enter a valid 10-digit mobile number."),
+            ("98765432101", "Only 10 numeric digits are allowed."),
+            ("98765abcde", "Only 10 numeric digits are allowed."),
+            ("98765 43210", "Only 10 numeric digits are allowed."),
+            ("+9198765432", "Only 10 numeric digits are allowed."),
+            ("٠١٢٣٤٥٦٧٨٩", "Only 10 numeric digits are allowed."),
+        ]
+        c = portal.app.test_client()
+        token = csrf(c, "/online")
+        previous_orders = sql("SELECT COUNT(*) n FROM orders WHERE order_type='online'")[0]["n"]
+        for phone, message in cases:
+            response = c.post("/online/order", json={
+                "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+                "name": "Asha", "phone": phone, "fulfillment": "pickup",
+                "address": "", "payment_method": "counter",
+            }, headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 400, phone)
+            self.assertEqual(response.get_json()["error"], message)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders WHERE order_type='online'")[0]["n"], previous_orders)
+
     def test_kitchen_and_waiter_roles_are_separated(self):
         admin = staff()
         post_form(admin, "/admin/staff", action="add", full_name="Kitchen Cook",
@@ -163,6 +202,18 @@ class RestaurantTest(unittest.TestCase):
         post_form(admin, "/admin/staff", action="add", full_name="Floor Waiter",
                   username="waiter1", password="WaiterPass123", role="waiter")
         self.assertEqual(admin.get("/admin/staff").status_code, 200)
+        kitchen_login = portal.app.test_client()
+        kitchen_response = kitchen_login.post("/login", data={
+            "_csrf": csrf(kitchen_login, "/login"), "login_type": "staff",
+            "username": "cook1", "password": "KitchenPass123",
+        })
+        self.assertTrue(kitchen_response.headers["Location"].endswith("/kitchen"))
+        waiter_login = portal.app.test_client()
+        waiter_response = waiter_login.post("/login", data={
+            "_csrf": csrf(waiter_login, "/login"), "login_type": "staff",
+            "username": "waiter1", "password": "WaiterPass123",
+        })
+        self.assertTrue(waiter_response.headers["Location"].endswith("/floor"))
         c, response = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
         self.assertEqual(response.status_code, 200)
         oid = sql("SELECT id FROM orders WHERE public_id=?", response.get_json()["pid"])[0]["id"]
@@ -301,12 +352,98 @@ class RestaurantTest(unittest.TestCase):
 
     def test_login_security(self):
         c = portal.app.test_client()
+        page = c.get("/login")
+        self.assertIn(b"Customer", page.data)
+        self.assertIn(b"Staff", page.data)
+        self.assertIn(b"Admin", page.data)
         tok = csrf(c, "/login")
-        bad = c.post("/login", data={"_csrf": tok, "username": "admin", "password": "wrong"})
+        bad = c.post("/login", data={"_csrf": tok, "username": "admin", "password": "wrong",
+                                     "login_type": "admin"})
         self.assertEqual(bad.status_code, 401)
-        r = c.post("/login?next=//evil.com", data={"_csrf": tok, "username": "admin", "password": "admin123"})
+        r = c.post("/login?next=//evil.com", data={"_csrf": tok, "username": "admin",
+                                                   "password": "admin123", "login_type": "admin"})
         self.assertNotIn("evil.com", r.headers["Location"])
+        self.assertTrue(r.headers["Location"].endswith("/admin"))
+        mismatch = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": "admin",
+                                          "password": "admin123", "login_type": "customer"})
+        self.assertEqual(mismatch.status_code, 401)
         self.assertEqual(portal.app.test_client().post("/login", data={"username": "admin"}).status_code, 400)
+
+    def test_customer_registration_order_history_and_role_boundaries(self):
+        c = portal.app.test_client()
+        token = csrf(c, "/register")
+        response = c.post("/register", data={
+            "_csrf": token, "full_name": "Asha Customer", "username": "asha_customer",
+            "phone": "9876543210", "password": "CustomerPass123",
+            "confirm_password": "CustomerPass123", "role": "admin",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/customer"))
+        user = sql("SELECT * FROM users WHERE username='asha_customer'")[0]
+        self.assertEqual(user["role"], "customer")
+        self.assertEqual(user["phone"], "9876543210")
+        self.assertEqual(c.get("/customer").status_code, 200)
+        self.assertEqual(c.get("/admin").status_code, 403)
+        self.assertEqual(c.get("/kitchen").status_code, 403)
+
+        with c.session_transaction() as session:
+            csrf_token = session["_csrf"]
+        placed = c.post("/online/order", json={
+            "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+            "name": "Asha Customer", "phone": "9876543210",
+            "fulfillment": "pickup", "address": "", "payment_method": "counter",
+        }, headers={"X-CSRF-Token": csrf_token})
+        self.assertEqual(placed.status_code, 200, placed.data)
+        order = sql("SELECT customer_id FROM orders WHERE public_id=?",
+                    placed.get_json()["pid"])[0]
+        self.assertEqual(order["customer_id"], user["id"])
+        self.assertIn(b"Track order", c.get("/customer").data)
+
+        other = portal.app.test_client()
+        other.post("/register", data={
+            "_csrf": csrf(other, "/register"), "full_name": "Other Customer",
+            "username": "other_customer", "phone": "9876543211",
+            "password": "OtherCustomer123", "confirm_password": "OtherCustomer123",
+        })
+        self.assertNotIn(b"Track order", other.get("/customer").data)
+
+        duplicate_client = portal.app.test_client()
+        duplicate = duplicate_client.post("/register", data={
+            "_csrf": csrf(duplicate_client, "/register"),
+            "full_name": "Duplicate", "username": "asha_customer",
+            "phone": "9876543210", "password": "CustomerPass123",
+            "confirm_password": "CustomerPass123",
+        })
+        self.assertEqual(duplicate.status_code, 400)
+
+        login = portal.app.test_client()
+        login_token = csrf(login, "/login")
+        customer_login = login.post("/login", data={
+            "_csrf": login_token, "login_type": "customer",
+            "username": "asha_customer", "password": "CustomerPass123",
+        })
+        self.assertEqual(customer_login.status_code, 302)
+        self.assertTrue(customer_login.headers["Location"].endswith("/customer"))
+
+    def test_registration_requires_exactly_ten_ascii_digits(self):
+        cases = [
+            ("", "Mobile number is required."),
+            ("987654321", "Please enter a valid 10-digit mobile number."),
+            ("98765432101", "Only 10 numeric digits are allowed."),
+            ("98765abcde", "Only 10 numeric digits are allowed."),
+            ("98765 43210", "Only 10 numeric digits are allowed."),
+        ]
+        for index, (phone, message) in enumerate(cases):
+            c = portal.app.test_client()
+            page = c.get("/register")
+            self.assertIn(b'maxlength="10"', page.data)
+            response = c.post("/register", data={
+                "_csrf": csrf(c, "/register"), "full_name": "Asha Customer",
+                "username": "mobile_test_" + str(index), "phone": phone,
+                "password": "CustomerPass123", "confirm_password": "CustomerPass123",
+            })
+            self.assertEqual(response.status_code, 400, phone)
+            self.assertIn(message.encode(), response.data)
 
     def test_existing_database_migrates_without_losing_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,9 +493,61 @@ class RestaurantTest(unittest.TestCase):
             self.assertEqual(order["order_type"], "dine_in")
             self.assertEqual(order["table_id"], 1)
             self.assertEqual(order["total"], 5250)
+            self.assertIsNone(order["customer_id"])
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_items").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT role FROM users WHERE id=1").fetchone()[0], "admin")
+            self.assertIn("customer", migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0])
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_status_history").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            migrated.close()
+
+    def test_migration_preserves_online_order_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "online-legacy.db")
+            db = sqlite3.connect(path)
+            db.executescript("""
+                CREATE TABLE users (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                  password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
+                  role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')),
+                  active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE tables (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                  token TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE orders (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL,
+                  number INTEGER NOT NULL, table_id INTEGER REFERENCES tables(id),
+                  order_type TEXT NOT NULL DEFAULT 'dine_in',
+                  fulfillment TEXT NOT NULL DEFAULT 'table',
+                  customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT,
+                  status TEXT NOT NULL DEFAULT 'placed', payment_status TEXT NOT NULL DEFAULT 'unpaid',
+                  payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL,
+                  total INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT);
+                INSERT INTO users VALUES (1,'legacy','hash','Legacy Manager','admin',1);
+                INSERT INTO orders VALUES (1,'online-order',1,NULL,'online','delivery','Asha',
+                  '9876543210','12 Market Road','Ring bell','placed','unpaid','cod',
+                  5000,250,5250,'2026-12-19 10:00:00','2026-12-19 10:00:00',NULL);
+            """)
+            db.commit()
+            db.close()
+            previous_path = portal.DB_PATH
+            try:
+                portal.DB_PATH = path
+                portal.init_db()
+            finally:
+                portal.DB_PATH = previous_path
+
+            migrated = sqlite3.connect(path)
+            migrated.row_factory = sqlite3.Row
+            order = migrated.execute(
+                "SELECT * FROM orders WHERE public_id='online-order'").fetchone()
+            self.assertEqual(order["order_type"], "online")
+            self.assertEqual(order["fulfillment"], "delivery")
+            self.assertEqual(order["customer_phone"], "9876543210")
+            self.assertEqual(order["delivery_address"], "12 Market Road")
+            self.assertEqual(order["payment_method"], "cod")
+            self.assertIsNone(order["customer_id"])
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
             migrated.close()
 

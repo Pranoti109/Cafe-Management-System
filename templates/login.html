@@ -1,14 +1,22 @@
 {% extends "base.html" %}
-{% block title %}Staff login{% endblock %}
+{% block title %}Login{% endblock %}
 {% block content %}
 <div class="card tiny">
-  <h1>Staff login</h1>
+  <h1>Welcome back</h1>
+  <p class="muted">Choose your account type to continue.</p>
   <form method="post">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>Username <input name="username" autocomplete="username" required autofocus></label>
+    <label>Sign in as
+      <select name="login_type" required>
+        <option value="customer" {{ 'selected' if login_type|default('customer') == 'customer' }}>Customer</option>
+        <option value="staff" {{ 'selected' if login_type|default('customer') == 'staff' }}>Staff</option>
+        <option value="admin" {{ 'selected' if login_type|default('customer') == 'admin' }}>Admin</option>
+      </select>
+    </label>
+    <label>Username <input name="username" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]+" required autofocus></label>
     <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-    <button class="btn full" type="submit">Sign in</button>
+    <button class="btn full" type="submit">Login</button>
   </form>
-  <p class="muted small">Demo: <code>admin / admin123</code> (manager), <code>staff / staff123</code> (combined kitchen/service). Change these before going live.</p>
+  <p class="center small">New to Mishti Cafe? <a href="{{ url_for('register') }}">Create a customer account</a></p>
 </div>
 {% endblock %}

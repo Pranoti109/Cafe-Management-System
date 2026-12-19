@@ -58,8 +58,8 @@ ACTIVE = ("placed", "accepted", "preparing", "ready")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')),
+  password_hash TEXT NOT NULL, full_name TEXT NOT NULL, phone TEXT,
+  role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter','customer')),
   active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🍽️',
@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS tables (
   active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL, number INTEGER NOT NULL,
-  table_id INTEGER REFERENCES tables(id), order_type TEXT NOT NULL DEFAULT 'dine_in'
+  table_id INTEGER REFERENCES tables(id), customer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  order_type TEXT NOT NULL DEFAULT 'dine_in'
     CHECK (order_type IN ('dine_in','online')),
   fulfillment TEXT NOT NULL DEFAULT 'table' CHECK (fulfillment IN ('table','pickup','delivery')),
   customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT,
@@ -138,16 +139,18 @@ def init_db():
 
     user_columns = {r[1] for r in db.execute("PRAGMA table_info(users)")}
     user_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
-    if "active" not in user_columns or "'kitchen'" not in user_sql:
+    if "active" not in user_columns or "phone" not in user_columns or "'customer'" not in user_sql:
         db.execute(
             "CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
-            "password_hash TEXT NOT NULL, full_name TEXT NOT NULL, "
-            "role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')), "
+            "password_hash TEXT NOT NULL, full_name TEXT NOT NULL, phone TEXT, "
+            "role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter','customer')), "
             "active INTEGER NOT NULL DEFAULT 1)"
         )
+        phone_expr = "phone" if "phone" in user_columns else "NULL"
+        active_expr = "active" if "active" in user_columns else "1"
         db.execute(
-            "INSERT INTO users_new (id,username,password_hash,full_name,role,active) "
-            "SELECT id,username,password_hash,full_name,role,1 FROM users"
+            "INSERT INTO users_new (id,username,password_hash,full_name,phone,role,active) "
+            f"SELECT id,username,password_hash,full_name,{phone_expr},role,{active_expr} FROM users"
         )
         db.execute("DROP TABLE users")
         db.execute("ALTER TABLE users_new RENAME TO users")
@@ -155,13 +158,14 @@ def init_db():
     order_columns = {r[1]: r for r in db.execute("PRAGMA table_info(orders)")}
     table_required = order_columns["table_id"][3] == 1
     expected_order_columns = {
-        "order_type", "fulfillment", "customer_phone", "delivery_address"
+        "customer_id", "order_type", "fulfillment", "customer_phone", "delivery_address"
     }
     if table_required or not expected_order_columns.issubset(order_columns):
         db.execute(
             "CREATE TABLE orders_new ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL, number INTEGER NOT NULL, "
             "table_id INTEGER REFERENCES tables(id), "
+            "customer_id INTEGER REFERENCES users(id) ON DELETE SET NULL, "
             "order_type TEXT NOT NULL DEFAULT 'dine_in' CHECK (order_type IN ('dine_in','online')), "
             "fulfillment TEXT NOT NULL DEFAULT 'table' CHECK (fulfillment IN ('table','pickup','delivery')), "
             "customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT, "
@@ -169,12 +173,21 @@ def init_db():
             "payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL, "
             "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT)"
         )
+        old_columns = set(order_columns)
+        expressions = {
+            "customer_id": "customer_id" if "customer_id" in old_columns else "NULL",
+            "order_type": "order_type" if "order_type" in old_columns else "'dine_in'",
+            "fulfillment": "fulfillment" if "fulfillment" in old_columns else "'table'",
+            "customer_phone": "customer_phone" if "customer_phone" in old_columns else "NULL",
+            "delivery_address": "delivery_address" if "delivery_address" in old_columns else "NULL",
+        }
         db.execute(
-            "INSERT INTO orders_new (id,public_id,number,table_id,order_type,fulfillment,customer_name,"
+            "INSERT INTO orders_new (id,public_id,number,table_id,customer_id,order_type,fulfillment,customer_name,"
             "customer_phone,delivery_address,note,status,payment_status,payment_method,subtotal,tax,total,"
             "created_at,updated_at,paid_at) "
-            "SELECT id,public_id,number,table_id,'dine_in','table',customer_name,NULL,NULL,note,status,"
-            "payment_status,payment_method,subtotal,tax,total,created_at,updated_at,paid_at FROM orders"
+            "SELECT id,public_id,number,table_id,{customer_id},{order_type},{fulfillment},customer_name,"
+            "{customer_phone},{delivery_address},note,status,payment_status,payment_method,subtotal,tax,total,"
+            "created_at,updated_at,paid_at FROM orders".format(**expressions)
         )
         db.execute("DROP TABLE orders")
         db.execute("ALTER TABLE orders_new RENAME TO orders")
@@ -183,6 +196,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_o_status ON orders(status);"
         "CREATE INDEX IF NOT EXISTS idx_o_table ON orders(table_id,payment_status);"
         "CREATE INDEX IF NOT EXISTS idx_o_created ON orders(created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_o_customer ON orders(customer_id,id);"
         "CREATE INDEX IF NOT EXISTS idx_oi_order ON order_items(order_id);"
         "CREATE INDEX IF NOT EXISTS idx_o_mode_status ON orders(order_type,status);"
         "CREATE INDEX IF NOT EXISTS idx_history_order ON order_status_history(order_id,id);"
@@ -320,7 +334,7 @@ def login_required(*roles):
         def wrapper(*a, **kw):
             uid = session.get("uid")
             if not uid:
-                return redirect(url_for("login", next=request.path))
+                return redirect(url_for("login"))
             user = get_db().execute(
                 "SELECT role,full_name,active FROM users WHERE id=?", (uid,)
             ).fetchone()
@@ -380,6 +394,45 @@ def catalogue():
     return grouped
 
 
+def menu_fallback_photo(category_name, item_name):
+    category = (category_name or "").casefold()
+    item = (item_name or "").casefold()
+
+    def contains(text, words):
+        return any(word in text for word in words)
+
+    if contains(item, ("dessert", "sweet", "cake", "brownie", "gulab", "ice cream")):
+        return "menu-desserts.jpg"
+    if contains(item, ("drink", "coffee", "juice", "soda", "lassi", "chaas")):
+        return "menu-drinks.jpg"
+    if contains(item, ("pizza", "pasta")):
+        return "menu-pizza.jpg"
+    if contains(item, ("burger",)):
+        return "menu-burger.jpg"
+    if contains(item, ("sandwich",)):
+        return "menu-sandwich.jpg"
+    if contains(item, ("naan", "roti", "bread", "rice", "biryani", "pulao")):
+        return "menu-rice.jpg"
+    if contains(category, ("dessert", "sweet")):
+        return "menu-desserts.jpg"
+    if contains(category, ("drink", "beverage")):
+        return "menu-drinks.jpg"
+    if contains(category, ("pizza", "pasta")):
+        return "menu-pizza.jpg"
+    if contains(category, ("burger",)):
+        return "menu-burger.jpg"
+    if contains(category, ("sandwich",)):
+        return "menu-sandwich.jpg"
+    if contains(category, ("bread", "rice")):
+        return "menu-rice.jpg"
+    if contains(category, ("starter", "snack", "appetizer")):
+        return "menu-starters.jpg"
+    return "menu-curry.jpg"
+
+
+app.jinja_env.globals["menu_fallback_photo"] = menu_fallback_photo
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -394,6 +447,66 @@ def menu(token):
 @app.route("/online")
 def online_menu():
     return render_template("menu.html", table=None, grouped=catalogue(), order_mode="online")
+
+
+def mobile_number_error(value):
+    if not value:
+        return "Mobile number is required."
+    if not re.fullmatch(r"[0-9]{10}", value):
+        if len(value) > 10 or not re.fullmatch(r"[0-9]*", value):
+            return "Only 10 numeric digits are allowed."
+        return "Please enter a valid 10-digit mobile number."
+    return None
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        full_name = request.form.get("full_name", "").strip()[:80]
+        phone = request.form.get("phone", "")
+        password = request.form.get("password", "")
+        confirmation = request.form.get("confirm_password", "")
+        phone_error = mobile_number_error(phone)
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
+            flash("Username must be 3–32 letters, numbers, dots, underscores or hyphens.", "error")
+        elif not full_name:
+            flash("Full name is required.", "error")
+        elif phone_error:
+            flash(phone_error, "error")
+        elif len(password) < 10:
+            flash("Use a password with at least 10 characters.", "error")
+        elif password != confirmation:
+            flash("The passwords do not match.", "error")
+        else:
+            db = get_db()
+            try:
+                cur = db.execute(
+                    "INSERT INTO users (username,password_hash,full_name,phone,role) "
+                    "VALUES (?,?,?,?, 'customer')",
+                    (username, generate_password_hash(password), full_name, phone))
+                db.commit()
+            except sqlite3.IntegrityError:
+                flash("That username is already in use.", "error")
+            else:
+                session.clear()
+                session.update(uid=cur.lastrowid, full_name=full_name, role="customer")
+                return redirect(url_for("customer_dashboard"))
+        return render_template("register.html"), 400
+    return render_template("register.html")
+
+
+@app.route("/customer")
+@login_required("customer")
+def customer_dashboard():
+    orders = get_db().execute(
+        "SELECT o.id,o.public_id,o.number,o.order_type,o.fulfillment,o.status,o.total,o.created_at,"
+        "COALESCE(t.name,'Online') AS order_location "
+        "FROM orders o LEFT JOIN tables t ON t.id=o.table_id "
+        "WHERE o.customer_id=? ORDER BY o.id DESC LIMIT 100",
+        (session["uid"],)
+    ).fetchall()
+    return render_template("customer_dashboard.html", orders=orders)
 
 
 def create_order(order_type, table, data):
@@ -411,19 +524,27 @@ def create_order(order_type, table, data):
             return {"ok": False, "error": "Quantity must be between 1 and 20."}, 400
         wanted[iid] = min(20, wanted.get(iid, 0) + qty)
 
-    name = str(data.get("name") or "").strip()[:60]
+    db = get_db()
+    account = None
+    if session.get("role") == "customer":
+        account = db.execute(
+            "SELECT id,full_name,phone FROM users WHERE id=? AND role='customer' AND active=1",
+            (session.get("uid"),)
+        ).fetchone()
+    customer_id = account["id"] if account else None
+    name = str(data.get("name") or (account["full_name"] if account else "")).strip()[:60]
     phone, address = None, None
     fulfillment, payment_method = "table", None
     if order_type == "online":
-        phone = str(data.get("phone") or "").strip()[:30]
-        digits = re.sub(r"\D", "", phone)
+        phone = str(data.get("phone") or (account["phone"] if account else ""))
         fulfillment = str(data.get("fulfillment") or "")
         payment_method = str(data.get("payment_method") or "")
         address = str(data.get("address") or "").strip()[:300] or None
         if not name:
             return {"ok": False, "error": "Enter your name to continue."}, 400
-        if not 7 <= len(digits) <= 15:
-            return {"ok": False, "error": "Enter a valid contact number."}, 400
+        phone_error = mobile_number_error(phone)
+        if phone_error:
+            return {"ok": False, "error": phone_error}, 400
         if fulfillment not in ("pickup", "delivery"):
             return {"ok": False, "error": "Choose pickup or delivery."}, 400
         if fulfillment == "delivery" and not address:
@@ -435,7 +556,6 @@ def create_order(order_type, table, data):
         if fulfillment == "delivery" and payment_method != "cod":
             return {"ok": False, "error": "Choose cash on delivery for a delivery order."}, 400
 
-    db = get_db()
     q = ",".join("?" * len(wanted))
     rows = {r["id"]: r for r in db.execute(f"SELECT * FROM items WHERE id IN ({q})", list(wanted))}
     missing = [i for i in wanted if i not in rows]
@@ -456,12 +576,12 @@ def create_order(order_type, table, data):
     tax = calc_tax(subtotal)
     ts, pid = now(), secrets.token_urlsafe(9)
     cur = db.execute(
-        "INSERT INTO orders (public_id, number, table_id, order_type, fulfillment, customer_name, customer_phone, "
+        "INSERT INTO orders (public_id, number, table_id, customer_id, order_type, fulfillment, customer_name, customer_phone, "
         "delivery_address, note, status, payment_status, payment_method, subtotal, tax, total, created_at, updated_at) "
         "VALUES (?, "
         "(SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE substr(created_at,1,10)=?),"
-        " ?,?,?,?,?,?,?,'placed','unpaid',?,?,?,?,?,?)",
-        (pid, ts[:10], table["id"] if table else None, order_type, fulfillment, name, phone, address,
+        " ?,?,?,?,?,?,?,?,'placed','unpaid',?,?,?,?,?,?)",
+        (pid, ts[:10], table["id"] if table else None, customer_id, order_type, fulfillment, name, phone, address,
          note, payment_method, subtotal, tax, subtotal + tax, ts, ts))
     for i, n in wanted.items():
         r = rows[i]
@@ -551,18 +671,24 @@ def login():
     if request.method == "POST":
         user = get_db().execute("SELECT * FROM users WHERE username=?",
                                 (request.form.get("username", "").strip(),)).fetchone()
-        if user and user["active"] and check_password_hash(user["password_hash"], request.form.get("password", "")):
+        login_type = request.form.get("login_type", "")
+        role_matches = (
+            (login_type == "customer" and user and user["role"] == "customer")
+            or (login_type == "staff" and user and user["role"] in ("staff", "kitchen", "waiter"))
+            or (login_type == "admin" and user and user["role"] == "admin")
+        )
+        if (user and user["active"] and role_matches
+                and check_password_hash(user["password_hash"], request.form.get("password", ""))):
             session.clear()
             session.update(uid=user["id"], full_name=user["full_name"], role=user["role"])
-            nxt = request.args.get("next", "")
-            if not nxt.startswith("/") or nxt.startswith("//"):
-                nxt = url_for({
-                    "admin": "admin_home", "waiter": "floor",
-                }.get(user["role"], "kitchen"))
-            return redirect(nxt)
-        flash("Wrong username or password.", "error")
-        return render_template("login.html"), 401
-    return render_template("login.html")
+            destination = {
+                "customer": "customer_dashboard", "admin": "admin_home",
+                "waiter": "floor",
+            }.get(user["role"], "kitchen")
+            return redirect(url_for(destination))
+        flash("Wrong username, password, or account type.", "error")
+        return render_template("login.html", login_type=login_type), 401
+    return render_template("login.html", login_type="customer")
 
 
 @app.route("/logout", methods=["POST"])
@@ -831,7 +957,8 @@ def admin_staff():
                 flash("Staff role updated.", "ok")
         return redirect(url_for("admin_staff"))
     users = db.execute(
-        "SELECT id,username,full_name,role,active FROM users ORDER BY full_name,username"
+        "SELECT id,username,full_name,role,active FROM users "
+        "WHERE role!='customer' ORDER BY full_name,username"
     ).fetchall()
     return render_template("admin_staff.html", users=users)
 
