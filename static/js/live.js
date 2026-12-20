@@ -48,4 +48,6 @@
       })
       .catch(function () { /* keep showing the last data */ });
   }
+
+  window.setInterval(tick, 15000);
 })();

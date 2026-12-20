@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
   {% block head %}{% endblock %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='mishti-full-9') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='mishti-full-14') }}">
 </head>
 <body {% block bodyattrs %}{% endblock %}>
 {% block topbar %}
@@ -24,6 +24,7 @@
       {% endif %}
       {% if role in ('admin','staff','kitchen') %}<a href="{{ url_for('kitchen') }}">Kitchen</a>{% endif %}
       {% if role in ('admin','staff','waiter') %}<a href="{{ url_for('floor') }}">Service</a>{% endif %}
+      {% if role == 'delivery' %}<a href="{{ url_for('delivery') }}">My deliveries</a>{% endif %}
       {% if role == 'admin' %}
         <a href="{{ url_for('admin_home') }}">Dashboard</a>
         <a href="{{ url_for('admin_menu') }}">Menu</a>
@@ -47,7 +48,7 @@
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
-<script src="{{ url_for('static', filename='js/forms.js', v='mishti-forms-2') }}"></script>
+<script src="{{ url_for('static', filename='js/forms.js', v='mishti-forms-4') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

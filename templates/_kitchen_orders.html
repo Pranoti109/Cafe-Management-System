@@ -22,13 +22,15 @@
     </ul>
     {% if o.note %}<div class="knote">📝 {{ o.note }}</div>{% endif %}
     <div class="acts">
-      {% if o.status != 'ready' or can_serve %}
+      {% if o.status != 'ready' or (can_serve and o.fulfillment != 'delivery') %}
       <form method="post" action="{{ url_for('set_status', oid=o.id) }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="status" value="{{ {'placed':'accepted','accepted':'preparing','preparing':'ready','ready':'served'}[o.status] }}">
         <input type="hidden" name="back" value="{{ back }}">
         <button class="btn full" type="submit">{{ NEXT_LABEL[o.status] }}</button>
       </form>
+      {% elif o.status == 'ready' and o.fulfillment == 'delivery' %}
+        <span class="muted small">Ready for delivery assignment</span>
       {% elif o.status == 'ready' %}
         <span class="muted small">Waiting for service staff</span>
       {% endif %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delivery{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>My deliveries</h1><p class="muted">Only orders assigned to you are shown.</p></div>
+  <button class="btn ghost" type="button" id="refreshFeed">Refresh</button>
+</div>
+<div id="feed" data-url="{{ url_for('delivery_feed') }}">
+  {% include "_delivery_orders.html" %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/live.js', v='manual-2') }}"></script>{% endblock %}

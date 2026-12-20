@@ -7,11 +7,12 @@
 
 <section class="card">
   <h2>Add staff account</h2>
-  <form method="post" class="grid2">
+  <form method="post" class="grid2 staff-add-form" data-staff-role-form>
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="add">
     <label>Full name<input name="full_name" maxlength="80" required></label>
     <label>Username<input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]+" required></label>
+    <label>Phone<input type="tel" name="phone" inputmode="numeric" maxlength="10" pattern="[0-9]{10}"></label>
     <label>Password<input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
     <label>Role
       <select name="role" required>
@@ -19,51 +20,59 @@
         <option value="waiter">Waiter / Service</option>
         <option value="staff">Legacy combined staff</option>
         <option value="admin">Manager / Admin</option>
+        <option value="delivery">Delivery Boy</option>
       </select>
     </label>
-    <button class="btn" type="submit">Create account</button>
+    <button class="btn staff-create-submit" type="submit">Create account</button>
   </form>
 </section>
 
 <section class="card">
   <h2>Existing accounts</h2>
   <div class="tablewrap">
-    <table class="tbl">
-      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+    <table class="tbl staff-table">
+      <thead><tr><th>Name</th><th>Username</th><th>Phone</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for user in users %}
         <tr>
           <td>{{ user.full_name }}</td>
           <td class="mono">{{ user.username }}</td>
           <td>
-            <form method="post" class="inlineform">
+            <label class="staff-field-label">Phone
+              <input form="staff-role-{{ user.id }}" type="tel" name="phone" value="{{ user.phone or '' }}" inputmode="numeric" maxlength="10" pattern="[0-9]{10}">
+            </label>
+          </td>
+          <td>
+            <form id="staff-role-{{ user.id }}" method="post" data-staff-role-form>
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <input type="hidden" name="action" value="role">
               <input type="hidden" name="id" value="{{ user.id }}">
-              <label class="inline-field-label">Role
-                <select name="role" aria-label="Role for {{ user.username }}" required>
-                  {% for value, label in [('admin','Manager / Admin'),('staff','Legacy combined staff'),('kitchen','Kitchen'),('waiter','Waiter / Service')] %}
-                    <option value="{{ value }}" {{ 'selected' if user.role == value }}>{{ label }}</option>
-                  {% endfor %}
-                </select>
-              </label>
-              <button class="btn sm" type="submit">Save role</button>
             </form>
+            <label class="staff-field-label">Role
+              <select form="staff-role-{{ user.id }}" name="role" aria-label="Role for {{ user.username }}" required>
+                {% for value, label in [('admin','Manager / Admin'),('staff','Combined staff'),('kitchen','Kitchen'),('waiter','Waiter / Service'),('delivery','Delivery Boy')] %}
+                  <option value="{{ value }}" {{ 'selected' if user.role == value }}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
           </td>
-          <td><span class="badge {{ 'b-ready' if user.active else 'b-free' }}">{{ 'Active' if user.active else 'Disabled' }}</span></td>
+          <td class="staff-status"><span class="badge {{ 'b-ready' if user.active else 'b-free' }}">{{ 'Active' if user.active else 'Disabled' }}</span></td>
           <td>
-            <form method="post">
+            <div class="staff-actions">
+              <button class="btn sm" type="submit" form="staff-role-{{ user.id }}">Save role</button>
+              <form method="post">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <input type="hidden" name="action" value="toggle">
               <input type="hidden" name="id" value="{{ user.id }}">
-              <button class="btn sm {{ 'ghost danger' if user.active else '' }}" type="submit">
-                {{ 'Disable' if user.active else 'Enable' }}
-              </button>
-            </form>
+                <button class="btn sm {{ 'ghost danger' if user.active else '' }}" type="submit">
+                  {{ 'Disable' if user.active else 'Enable' }}
+                </button>
+              </form>
+            </div>
           </td>
         </tr>
       {% else %}
-        <tr><td colspan="5" class="center muted">No staff accounts.</td></tr>
+        <tr><td colspan="6" class="center muted">No staff accounts.</td></tr>
       {% endfor %}
       </tbody>
     </table>

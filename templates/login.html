@@ -11,7 +11,7 @@
     <label>Sign in as
       <select name="login_type" required>
         <option value="customer" {{ 'selected' if login_type|default('customer') == 'customer' }}>Customer</option>
-        <option value="staff" {{ 'selected' if login_type|default('customer') == 'staff' }}>Staff</option>
+        <option value="staff" {{ 'selected' if login_type|default('customer') == 'staff' }}>Staff / Delivery Boy</option>
         <option value="admin" {{ 'selected' if login_type|default('customer') == 'admin' }}>Admin</option>
       </select>
     </label>

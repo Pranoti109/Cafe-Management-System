@@ -67,6 +67,7 @@
 
     var value = field.value;
     if (isMobileField(field)) {
+      if (!value && !field.required) return '';
       if (!value) return mobileMessages.required;
       if (!/^[0-9]*$/.test(value) || value.length > 10) return mobileMessages.invalid;
       if (value.length !== 10) return mobileMessages.length;
@@ -94,7 +95,11 @@
   }
 
   function validateFields(container) {
-    var fields = Array.prototype.slice.call(container.querySelectorAll('input,select,textarea'));
+    var fields = container.elements
+      ? Array.prototype.slice.call(container.elements).filter(function (field) {
+        return /^(INPUT|SELECT|TEXTAREA)$/.test(field.tagName);
+      })
+      : Array.prototype.slice.call(container.querySelectorAll('input,select,textarea'));
     var firstInvalid = null;
     fields.forEach(function (field) {
       var message = validateField(field);
@@ -154,6 +159,16 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('form[data-staff-role-form]').forEach(function (form) {
+      var role = form.elements.namedItem('role');
+      var phone = form.elements.namedItem('phone');
+      if (!role || !phone) return;
+      function updatePhoneRequirement() {
+        phone.required = role.value === 'delivery';
+      }
+      role.addEventListener('change', updatePhoneRequirement);
+      updatePhoneRequirement();
+    });
     refreshRequiredMarks();
     document.querySelectorAll('input[type="tel"],input[name="phone"],#custPhone').forEach(function (field) {
       if (/^[0-9]{0,10}$/.test(field.value)) {

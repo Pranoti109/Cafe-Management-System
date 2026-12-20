@@ -28,8 +28,9 @@ Tests: `python -m unittest discover -s tests -v`
 | `admin`  | `admin123` | Owner: everything                      |
 | `staff`  | `staff123` | Legacy combined kitchen/service access |
 
-Managers can create separate kitchen and waiter accounts under **Staff**. Demo passwords
-must be changed before deployment.
+Managers can create separate kitchen, waiter and delivery-boy accounts under **Staff**. Delivery boys
+sign in using the **Staff** account type and only see orders assigned to them. Demo passwords must
+be changed before deployment.
 
 ## The flow
 
@@ -52,6 +53,9 @@ Call waiter / Ask bill  ---------->   /floor  table card turns red
                                                                               Tables: add, print QR codes
                                                                               Orders: history + CSV export
 Order online: pickup or delivery ->   Kitchen + service feed
+                                      Ready delivery -> assign courier
+                                      Picked up -> Out for delivery -> Delivered
+                                      COD is recorded as cash when delivered
 ```
 
 ### Pages
@@ -70,13 +74,14 @@ Order online: pickup or delivery ->   Kitchen + service feed
 | `/o/<id>` | customer | Live order status, cancel while still "New" |
 | `/kitchen` | kitchen, admin | Live dine-in and online order board |
 | `/floor` | waiter, admin | Ready orders, tables, waiter/bill calls |
+| `/delivery` | delivery boy | Assigned deliveries, pickup/delivery updates, and today's completed orders |
 | `/bill/<table>` | waiter, admin | Printable bill, record table payment |
 | `/admin` | admin | Dashboard |
 | `/admin/menu` | admin | Categories and dishes (photo upload, sold-out toggle) |
 | `/admin/tables` | admin | Tables, QR codes, print sheet |
 | `/admin/orders` | admin | Order history, filters, CSV |
 | `/admin/payments` | admin | Recorded payment history |
-| `/admin/staff` | admin | Create, disable and assign staff roles |
+| `/admin/staff` | admin | Create, disable and assign kitchen, waiter, staff and delivery-boy roles |
 
 ## Set up your real restaurant
 
@@ -105,7 +110,8 @@ Settings (environment variables): `REQUIRE_LOGIN_TABLE_ORDERS` (set `1` to also 
 - Prices and totals are calculated on the server from the database. The browser cannot change them.
 - Sold-out or deleted items are rejected at checkout.
 - Each QR token is random, order links are unguessable, and customers only see their own order.
-- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), role-specific login redirects.
+- CSRF protection, hashed passwords, role checks (delivery boys cannot open admin, kitchen or floor pages),
+  delivery assignment ownership checks, and role-specific login redirects.
 - Image upload validation and re-encoding, upload size cap, per-table order limit (stops spam).
 - CSV export neutralises spreadsheet-formula text typed by customers.
 - Table IDs are resolved server-side from random QR tokens; online orders have no table ID.

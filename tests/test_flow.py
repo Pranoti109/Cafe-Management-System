@@ -207,6 +207,112 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) n FROM payment_records WHERE order_id=?", oid)[0]["n"], 1)
         self.assertIn(b"Online", admin.get("/admin/payments").data)
 
+    def test_delivery_boy_assignment_fulfillment_tracking_and_cod(self):
+        admin = staff()
+        post_form(admin, "/admin/staff", action="add", full_name="Delivery One",
+                  username="delivery_one", phone="9876543212",
+                  password="DeliveryPass123", role="waiter")
+        post_form(admin, "/admin/staff", action="add", full_name="Delivery Two",
+                  username="delivery_two", phone="9876543213",
+                  password="DeliveryPass123", role="delivery")
+        boys = {row["username"]: row["id"] for row in sql(
+            "SELECT id,username FROM users")}
+        post_form(admin, "/admin/staff", action="role", id=str(boys["delivery_one"]),
+                  phone="9876543212", role="delivery")
+        boys = {row["username"]: row["id"] for row in sql(
+            "SELECT id,username FROM users WHERE role='delivery'")}
+        self.assertIn("delivery_one", boys)
+        self.assertIn("delivery_two", boys)
+
+        one = portal.app.test_client()
+        login = one.post("/login", data={
+            "_csrf": csrf(one, "/login"), "login_type": "staff",
+            "username": "delivery_one", "password": "DeliveryPass123",
+        })
+        self.assertTrue(login.headers["Location"].endswith("/delivery"))
+        for path in ("/admin", "/admin/orders", "/kitchen", "/floor"):
+            self.assertEqual(one.get(path).status_code, 403, path)
+
+        customer_client = customer("delivery_customer")
+        token = csrf(customer_client, "/online")
+        created = customer_client.post("/online/order", json={
+            "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+            "name": "Delivery Customer", "phone": "9876543214",
+            "fulfillment": "delivery", "address": "12 Market Road, Nagpur",
+            "payment_method": "cod", "note": "Ring the bell",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(created.status_code, 200, created.data)
+        pid = created.get_json()["pid"]
+        oid = sql("SELECT id FROM orders WHERE public_id=?", pid)[0]["id"]
+
+        kitchen = staff("staff", "staff123")
+        for status in ("accepted", "preparing", "ready"):
+            post_form(kitchen, f"/order/{oid}/status", status=status, back="kitchen")
+        self.assertEqual(sql("SELECT status FROM orders WHERE id=?", oid)[0]["status"], "ready")
+        self.assertIn(b"Ready for delivery", kitchen.get("/floor").data)
+        self.assertIn(b"Ready for delivery", admin.get("/admin/orders").data)
+
+        post_form(kitchen, f"/order/{oid}/assign-delivery",
+                  delivery_boy_id=str(boys["delivery_one"]), back="floor")
+        self.assertEqual(sql("SELECT delivery_boy_id FROM orders WHERE id=?", oid)[0]["delivery_boy_id"],
+                         boys["delivery_one"])
+        post_form(admin, f"/order/{oid}/assign-delivery",
+                  delivery_boy_id=str(boys["delivery_two"]), back="admin_orders")
+        order = sql("SELECT delivery_boy_id,assigned_at FROM orders WHERE id=?", oid)[0]
+        self.assertEqual(order["delivery_boy_id"], boys["delivery_two"])
+        self.assertTrue(order["assigned_at"])
+
+        # A delivery account cannot view or mutate another courier's assigned order.
+        self.assertNotIn(b"Delivery Customer", one.get("/delivery").data)
+        self.assertEqual(one.get(f"/o/{pid}").status_code, 404)
+        self.assertEqual(one.get(f"/o/{pid}/json").status_code, 404)
+        self.assertEqual(post_form(one, f"/delivery/order/{oid}/status",
+                                   status="out_for_delivery").status_code, 404)
+
+        two = portal.app.test_client()
+        login = two.post("/login", data={
+            "_csrf": csrf(two, "/login"), "login_type": "staff",
+            "username": "delivery_two", "password": "DeliveryPass123",
+        })
+        self.assertTrue(login.headers["Location"].endswith("/delivery"))
+        delivery_page = two.get("/delivery")
+        self.assertEqual(delivery_page.status_code, 200)
+        self.assertIn(b"12 Market Road", delivery_page.data)
+        self.assertIn(b"Ring the bell", delivery_page.data)
+        self.assertIn(b"collect", delivery_page.data)
+        self.assertIn(b"Picked up / Out for delivery", delivery_page.data)
+        self.assertEqual(post_form(two, f"/delivery/order/{oid}/status", status="delivered").status_code, 302)
+        self.assertEqual(sql("SELECT status FROM orders WHERE id=?", oid)[0]["status"], "ready")
+
+        post_form(two, f"/delivery/order/{oid}/status", status="out_for_delivery")
+        picked_up = sql("SELECT status,picked_up_at FROM orders WHERE id=?", oid)[0]
+        self.assertEqual(picked_up["status"], "out_for_delivery")
+        self.assertTrue(picked_up["picked_up_at"])
+        tracking = customer_client.get(f"/o/{pid}")
+        self.assertIn(b"Out for delivery", tracking.data)
+        self.assertIn(b"Delivery Two", tracking.data)
+        self.assertIn(b"9876543213", tracking.data)
+        tracking_json = customer_client.get(f"/o/{pid}/json").get_json()
+        self.assertEqual(tracking_json["delivery_boy_name"], "Delivery Two")
+        self.assertEqual(tracking_json["delivery_boy_phone"], "9876543213")
+
+        post_form(two, f"/delivery/order/{oid}/status", status="delivered")
+        paid = sql("SELECT status,payment_status,payment_method,paid_at,delivered_at FROM orders WHERE id=?",
+                   oid)[0]
+        self.assertEqual((paid["status"], paid["payment_status"], paid["payment_method"]),
+                         ("delivered", "paid", "cash"))
+        self.assertTrue(paid["paid_at"])
+        self.assertTrue(paid["delivered_at"])
+        records = sql("SELECT method,amount FROM payment_records WHERE order_id=?", oid)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["method"], "cash")
+        self.assertEqual(records[0]["amount"], sql("SELECT total FROM orders WHERE id=?", oid)[0]["total"])
+        self.assertEqual(post_form(two, f"/delivery/order/{oid}/status", status="delivered").status_code, 302)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM payment_records WHERE order_id=?", oid)[0]["n"], 1)
+        self.assertIn(b"Delivered today", two.get("/delivery").data)
+        self.assertIn(b"COD collected by delivery boy", admin.get("/admin/payments").data)
+        self.assertIn(b"Assigned at", admin.get("/admin/orders.csv").data)
+
     def test_online_checkout_requires_exactly_ten_ascii_digits(self):
         cases = [
             ("", "Mobile number is required."),
@@ -845,6 +951,11 @@ class RestaurantTest(unittest.TestCase):
             self.assertEqual(migrated.execute("SELECT role FROM users WHERE id=1").fetchone()[0], "admin")
             self.assertIn("customer", migrated.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0])
+            self.assertIn("delivery", migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0])
+            migrated_order_columns = {row[1] for row in migrated.execute("PRAGMA table_info(orders)")}
+            self.assertTrue({"delivery_boy_id", "assigned_at", "picked_up_at", "delivered_at"}
+                            .issubset(migrated_order_columns))
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_status_history").fetchone()[0], 1)
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
             migrated.close()
@@ -895,6 +1006,11 @@ class RestaurantTest(unittest.TestCase):
             self.assertEqual(order["delivery_address"], "12 Market Road")
             self.assertEqual(order["payment_method"], "cod")
             self.assertIsNone(order["customer_id"])
+            migrated_user_sql = migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+            self.assertIn("delivery", migrated_user_sql)
+            self.assertTrue({"delivery_boy_id", "assigned_at", "picked_up_at", "delivered_at"}
+                            .issubset({row[1] for row in migrated.execute("PRAGMA table_info(orders)")} ))
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
             migrated.close()
 

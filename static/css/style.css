@@ -54,6 +54,12 @@ label{display:block;font-weight:600;margin:14px 0 0;font-size:.9rem}
 .required-mark{display:inline-block;margin-left:4px;color:#c62828;font-weight:800}
 input,select,textarea{width:100%;min-height:var(--control-height);margin-top:6px;padding:10px 12px;border:1px solid #dcc9b8;border-radius:var(--control-radius);
   font:400 15px/1.4 'DM Sans',system-ui,sans-serif;background:#fff;color:var(--ink);transition:border-color .18s ease,box-shadow .18s ease}
+.staff-add-form select,.staff-field-label select{
+  appearance:none;-webkit-appearance:none;cursor:pointer;padding-right:42px;
+  background-image:linear-gradient(45deg,transparent 50%,var(--dark) 50%),linear-gradient(135deg,var(--dark) 50%,transparent 50%);
+  background-position:calc(100% - 17px) 50%,calc(100% - 11px) 50%;background-size:6px 6px;background-repeat:no-repeat
+}
+.staff-add-form select option,.staff-field-label select option{font:400 15px/1.4 'DM Sans',system-ui,sans-serif;color:var(--ink)}
 textarea{height:auto;min-height:82px;resize:vertical}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand-d);box-shadow:var(--focus-ring)}
 input[type=checkbox],input[type=radio]{width:17px;height:17px;min-height:0;margin:0 6px 0 0;accent-color:var(--brand-d)}
@@ -442,13 +448,13 @@ code{background:#fdeede;padding:1px 6px;border-radius:6px}
 /* kitchen */
 .board{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;margin-top:14px}
 .ticket{background:#fff;border:1px solid var(--line);border-left:7px solid var(--warn);border-radius:var(--radius);padding:14px}
-.ticket.s-placed{border-left-color:var(--red)}.ticket.s-accepted{border-left-color:#7c3aed}.ticket.s-preparing{border-left-color:var(--warn)}.ticket.s-ready{border-left-color:var(--ok)}
+.ticket.s-placed{border-left-color:var(--red)}.ticket.s-accepted{border-left-color:#7c3aed}.ticket.s-preparing{border-left-color:var(--warn)}.ticket.s-ready{border-left-color:var(--ok)}.ticket.s-out_for_delivery{border-left-color:#2563eb}.ticket.s-delivered{border-left-color:var(--ok)}
 .ticket.late{box-shadow:0 0 0 2px rgba(185,28,28,.35)}
 .ticket header{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .knote{background:#fff3c4;border-radius:8px;padding:6px 10px;margin:6px 0;font-size:.92rem}
 .acts{display:flex;gap:8px;align-items:center;margin-top:10px}.acts form{flex:1}.acts form:last-child:not(:first-child){flex:0}
 .badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:.78rem;font-weight:700;color:#fff;background:#64748b;white-space:nowrap}
-.b-placed{background:var(--red)}.b-accepted{background:#7c3aed}.b-preparing{background:var(--warn)}.b-ready{background:var(--ok)}.b-served{background:#475569}.b-cancelled{background:#9ca3af}.b-free{background:#9ca3af}
+.b-placed{background:var(--red)}.b-accepted{background:#7c3aed}.b-preparing{background:var(--warn)}.b-ready{background:var(--ok)}.b-served{background:#475569}.b-out_for_delivery{background:#2563eb}.b-delivered{background:var(--ok)}.b-cancelled{background:#9ca3af}.b-free{background:#9ca3af}
 
 /* floor / tables */
 .tablegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px;margin-top:14px}
@@ -483,6 +489,21 @@ code{background:#fdeede;padding:1px 6px;border-radius:6px}
 .tbl th{text-align:left;font-size:.76rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:11px;border-bottom:1px solid var(--line);background:#fffaf5}
 .tbl td{padding:11px;border-bottom:1px solid #f6ece2;vertical-align:top}
 .tbl th.r{text-align:right}
+.staff-create-submit{width:auto;min-width:150px;justify-self:start;align-self:end}
+.staff-table{min-width:820px;table-layout:fixed}
+.staff-table th:nth-child(1){width:14%}
+.staff-table th:nth-child(2){width:13%}
+.staff-table th:nth-child(3){width:16%}
+.staff-table th:nth-child(4){width:22%}
+.staff-table th:nth-child(5){width:12%}
+.staff-table th:nth-child(6){width:23%}
+.staff-table td{vertical-align:middle}
+.staff-field-label{margin:0;font-size:.78rem}
+.staff-field-label input,.staff-field-label select{width:100%;min-width:0;margin-top:5px}
+.staff-actions{display:flex;align-items:center;gap:6px;min-width:0}
+.staff-actions>form,.staff-actions>.btn{flex:1 1 0;min-width:0}
+.staff-actions form{margin:0}
+.staff-actions .btn{width:100%;min-height:var(--control-height);padding:0 7px;font-size:.78rem;white-space:nowrap}
 .payment-receive{display:grid;gap:4px;margin-top:8px;min-width:140px}
 .payment-receive label{margin:0;font-size:.75rem}
 .payment-receive select{margin:0;padding:6px 8px;font-size:.82rem}

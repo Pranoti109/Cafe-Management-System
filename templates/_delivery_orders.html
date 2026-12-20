@@ -1,0 +1,71 @@
+{% set active = orders|rejectattr('status','equalto','delivered')|list %}
+{% set delivered = orders|selectattr('status','equalto','delivered')|list %}
+<div id="feedmeta" hidden data-new="{{ active|length }}"></div>
+{% if active %}
+<section class="board">
+  {% for o in active %}
+  <article class="ticket s-{{ o.status }}">
+    <header>
+      <div><b class="mono">#{{ o.number }}</b></div>
+      <span class="badge b-{{ o.status }}">{{ STATUS_LABEL[o.status] }}</span>
+    </header>
+    <h3>{{ o.customer_name or 'Customer' }}</h3>
+    {% if o.customer_phone %}
+    <div><a href="tel:{{ o.customer_phone }}">☎ {{ o.customer_phone }}</a></div>
+    {% endif %}
+    {% if o.delivery_address %}
+    <div><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&amp;query={{ o.delivery_address|urlencode }}">Open delivery address in Maps</a></div>
+    <p class="muted small">{{ o.delivery_address }}</p>
+    {% endif %}
+    <ul class="lines">
+      {% for line in lines.get(o.id, []) %}
+      <li><span><b>{{ line.qty }} ×</b> {{ line.name }}</span><b>{{ (line.qty * line.price)|inr }}</b></li>
+      {% endfor %}
+    </ul>
+    <div class="sums"><div class="grand"><span>Total</span><b>{{ o.total|inr }}</b></div></div>
+    <p class="muted small">Payment: {{ (o.payment_method or '—')|upper }}
+      {% if o.payment_method == 'cod' and o.payment_status != 'paid' %} · COD: collect {{ o.total|inr }}{% endif %}
+      {% if o.payment_status == 'paid' %} · Paid{% endif %}
+    </p>
+    {% if o.note %}<div class="knote">📝 {{ o.note }}</div>{% endif %}
+    {% if o.status == 'ready' %}
+    <form method="post" action="{{ url_for('delivery_order_status', oid=o.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="status" value="out_for_delivery">
+      <button class="btn full" type="submit">Picked up / Out for delivery</button>
+    </form>
+    {% elif o.status == 'out_for_delivery' %}
+    <form method="post" action="{{ url_for('delivery_order_status', oid=o.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="status" value="delivered">
+      <button class="btn full" type="submit">Delivered</button>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% else %}
+<div class="card center"><p class="muted">No active deliveries assigned to you.</p></div>
+{% endif %}
+
+{% if delivered %}
+<section class="card">
+  <h2>Delivered today</h2>
+  <div class="tablewrap">
+    <table class="tbl">
+      <thead><tr><th>Order</th><th>Customer</th><th>Delivered</th><th class="r">Total</th><th>Payment</th></tr></thead>
+      <tbody>
+      {% for o in delivered %}
+        <tr>
+          <td class="mono">#{{ o.number }}</td>
+          <td>{{ o.customer_name or '—' }}{% if o.customer_phone %}<div><a href="tel:{{ o.customer_phone }}">{{ o.customer_phone }}</a></div>{% endif %}</td>
+          <td>{{ o.delivered_at|when }}</td>
+          <td class="r">{{ o.total|inr }}</td>
+          <td>{{ (o.payment_method or '—')|upper }}{% if o.payment_status == 'paid' %} · Paid{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
