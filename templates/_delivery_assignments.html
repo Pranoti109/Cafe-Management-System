@@ -1,0 +1,38 @@
+{% if delivery_ready %}
+<section class="card">
+  <h2>Ready for delivery</h2>
+  <div class="tablewrap">
+    <table class="tbl">
+      <thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Delivery boy</th><th>Assignment</th></tr></thead>
+      <tbody>
+      {% for o in delivery_ready %}
+        <tr>
+          <td class="mono">#{{ o.number }}</td>
+          <td>{{ o.customer_name or '—' }}<div class="muted small">{{ o.customer_phone or '' }}</div>
+            {% if o.delivery_address %}<div class="muted small">{{ o.delivery_address }}</div>{% endif %}
+          </td>
+          <td class="small">{{ o.summary or '—' }}</td>
+          <td>{{ o.delivery_boy_name or 'Not assigned' }}</td>
+          <td>
+            {% if delivery_boys %}
+            <form method="post" action="{{ url_for('assign_delivery', oid=o.id) }}" class="inlineform">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <input type="hidden" name="back" value="{{ 'admin_orders' if request.endpoint == 'admin_orders' else 'floor' }}">
+              <label class="inline-field-label">Assign delivery boy
+                <select name="delivery_boy_id" required>
+                  {% for boy in delivery_boys %}
+                  <option value="{{ boy.id }}" {{ 'selected' if o.delivery_boy_id == boy.id }}>{{ boy.full_name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <button class="btn sm" type="submit">{{ 'Reassign' if o.delivery_boy_id else 'Assign' }}</button>
+            </form>
+            {% else %}<span class="muted small">No active delivery boys.</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}

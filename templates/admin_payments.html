@@ -12,7 +12,11 @@
         <td class="mono">#{{ row.number }}</td>
         <td>{% if row.order_type == 'online' %}Online · {{ row.fulfillment|title }}{% else %}{{ row.table_name }}{% endif %}</td>
         <td>{{ row.customer_name or '—' }}</td>
-        <td>{{ row.method|upper }}</td>
+        <td>{{ row.method|upper }}
+          {% if row.fulfillment == 'delivery' and row.order_status == 'delivered' and row.method == 'cash' %}
+          <div class="muted small">COD collected by delivery boy{% if row.delivery_boy_name %}: {{ row.delivery_boy_name }}{% endif %}</div>
+          {% endif %}
+        </td>
         <td class="r"><b>{{ row.amount|inr }}</b></td>
         <td><span class="badge b-ready">{{ row.status|title }}</span></td>
       </tr>

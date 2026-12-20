@@ -15,14 +15,19 @@
     <p class="muted" id="steps">This order was cancelled.</p>
   {% else %}
   <ol class="steps4" id="steps">
-    {% set idx = FLOW.index(o.status) %}
-    {% for s in FLOW %}
+    {% set idx = flow.index(o.status) %}
+    {% for s in flow %}
       <li class="{{ 'done' if loop.index0 < idx else ('now' if loop.index0 == idx else '') }}" data-s="{{ s }}"><span>{{ CUSTOMER_LABEL[s] }}</span></li>
     {% endfor %}
   </ol>
   {% endif %}
+  {% if delivery_boy %}
+  <p class="card" id="deliveryBoyDetails">Your delivery boy: <b>{{ delivery_boy.full_name }}</b>
+    {% if delivery_boy.phone %} · <a href="tel:{{ delivery_boy.phone }}">{{ delivery_boy.phone }}</a>{% endif %}
+  </p>
+  {% endif %}
   {% if o.status != 'cancelled' %}
-  <p class="muted small" id="liveHint">Refresh to check for status updates.</p>
+  <p class="muted small" id="liveHint">Status updates automatically.</p>
   {% endif %}
   <details class="order-history">
     <summary>Order status history</summary>
@@ -96,4 +101,4 @@
 </div>
 {% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/status.js', v='manual-1') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/status.js', v='manual-2') }}"></script>{% endblock %}

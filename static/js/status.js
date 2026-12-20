@@ -34,4 +34,20 @@
   if (refreshButton) refreshButton.addEventListener('click', function () {
     window.location.reload();
   });
+
+  var page = document.body;
+  var statusUrl = '/o/' + encodeURIComponent(page.dataset.pid || '') + '/json';
+  function refreshStatus() {
+    fetch(statusUrl, { credentials: 'same-origin' })
+      .then(function (response) {
+        if (!response.ok) return null;
+        return response.json();
+      })
+      .then(function (order) {
+        if (order && (order.status !== page.dataset.status ||
+            String(order.paid ? 1 : 0) !== page.dataset.paid)) window.location.reload();
+      })
+      .catch(function () { /* keep showing the last status */ });
+  }
+  if (page.dataset.pid) window.setInterval(refreshStatus, 15000);
 })();

@@ -1,6 +1,6 @@
 {% set ncalls = namespace(n=0) %}
 {% for t in tables %}{% set ncalls.n = ncalls.n + calls.get(t.id, [])|length %}{% endfor %}
-<div id="feedmeta" hidden data-new="{{ ncalls.n + (ready|length) }}"></div>
+<div id="feedmeta" hidden data-new="{{ ncalls.n + (ready|length) + (delivery_ready|length) }}"></div>
 {% if not tables %}
   <div class="card center"><p class="muted">No tables yet. Admin can add tables under Tables.</p></div>
 {% else %}
@@ -23,6 +23,8 @@
   {% endfor %}
 </div>
 {% endif %}
+
+{% include "_delivery_assignments.html" %}
 
 {% if ready %}
 <section class="card">
