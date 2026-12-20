@@ -30,6 +30,9 @@
     if (soundOn) beep();
   });
 
+  var refreshButton = document.getElementById('refreshFeed');
+  if (refreshButton) refreshButton.addEventListener('click', tick);
+
   function tick() {
     fetch(url, { credentials: 'same-origin' })
       .then(function (r) {
@@ -45,5 +48,4 @@
       })
       .catch(function () { /* keep showing the last data */ });
   }
-  setInterval(tick, 5000);
 })();

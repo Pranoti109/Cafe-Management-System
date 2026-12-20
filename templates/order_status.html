@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Order #{{ o.number }}{% endblock %}
+{% block topbar %}{% if o.status != 'cancelled' %}{{ super() }}{% endif %}{% endblock %}
 {% block bodyattrs %}class="cust" data-pid="{{ o.public_id }}" data-status="{{ o.status }}" data-paid="{{ 1 if o.payment_status == 'paid' else 0 }}"{% endblock %}
 {% block mainclass %}narrowc{% endblock %}
 {% block content %}
@@ -20,7 +21,9 @@
     {% endfor %}
   </ol>
   {% endif %}
-  <p class="muted small" id="liveHint">This page updates by itself.</p>
+  {% if o.status != 'cancelled' %}
+  <p class="muted small" id="liveHint">Refresh to check for status updates.</p>
+  {% endif %}
   <details class="order-history">
     <summary>Order status history</summary>
     <ul class="muted small">
@@ -53,17 +56,44 @@
 </div>
 
 <div class="cta">
+  {% if o.status != 'cancelled' %}
+    <button class="btn ghost" type="button" id="refreshStatus">Refresh status</button>
+  {% endif %}
+  {% if o.status == 'cancelled' %}
+    {% if o.order_type == 'online' %}
+    <a class="btn" id="backToHome" href="{{ url_for('online_menu') }}">Back to menu</a>
+    {% elif token %}
+    <a class="btn" id="backToHome" href="{{ url_for('menu', token=token) }}">Back to menu</a>
+    {% else %}
+    <a class="btn" id="backToHome" href="{{ url_for('online_menu') }}">Back to menu</a>
+    {% endif %}
+  {% endif %}
   {% if o.order_type == 'online' %}
     <a class="btn" href="{{ url_for('online_menu') }}">＋ Order more</a>
   {% elif token %}
     <a class="btn" href="{{ url_for('menu', token=token) }}">＋ Order more</a>
   {% endif %}
   {% if o.status == 'placed' %}
-  <form method="post" action="{{ url_for('order_cancel', pid=o.public_id) }}" onsubmit="return confirm('Cancel this order?')">
+  <form method="post" action="{{ url_for('order_cancel', pid=o.public_id) }}" id="cancelOrderForm">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <button class="btn ghost danger" type="submit">Cancel order</button>
+    <button class="btn ghost danger" type="button" id="openCancelOrder">Cancel order</button>
   </form>
   {% endif %}
 </div>
+
+{% if o.status == 'placed' %}
+<div class="confirm-overlay" id="cancelOrderDialog" hidden>
+  <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="cancelOrderTitle" aria-describedby="cancelOrderText">
+    <div class="confirm-icon" aria-hidden="true">×</div>
+    <p class="confirm-kicker">Please confirm</p>
+    <h2 id="cancelOrderTitle">Cancel this order?</h2>
+    <p id="cancelOrderText" class="muted">The kitchen may not prepare it once your cancellation is confirmed.</p>
+    <div class="confirm-actions">
+      <button type="button" class="btn ghost" id="keepOrder">Keep order</button>
+      <button type="button" class="btn danger" id="confirmCancelOrder">Yes, cancel</button>
+    </div>
+  </section>
+</div>
+{% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/status.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/status.js', v='manual-1') }}"></script>{% endblock %}

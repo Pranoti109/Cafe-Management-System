@@ -1,8 +1,10 @@
 # Mishti Cafe - QR Table Ordering & Restaurant Management
 
 Customers can order at a table using its QR code or place an online pickup/delivery order.
-Kitchen and service staff have separate role-based work areas, while managers administer
-the menu, tables, staff accounts, orders and recorded payments. No customer app or login is required.
+Customer accounts are optional and provide an order-history dashboard; registration is customer-only.
+Kitchen and service staff have separate role-based work areas, while managers administer the menu,
+tables, staff accounts, orders and recorded payments. Dine-in table QR ordering needs no login; online
+orders require a customer login (browsing and filling the cart do not).
 
 **Stack:** Python, Flask, SQLite, Pillow, qrcode. No build step.
 
@@ -13,7 +15,7 @@ python -m venv venv
 # Windows PowerShell: .\venv\Scripts\Activate.ps1
 # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
-python seed_demo.py               # optional: sample menu, 8 tables, 3 orders (prints a table link)
+python seed_demo.py               # optional: creates 8 empty tables only (no menu, no sample food)
 python app.py                     # http://localhost:5000
 ```
 
@@ -35,7 +37,7 @@ must be changed before deployment.
 CUSTOMER (phone)                      KITCHEN / WAITER                    OWNER (admin)
 ----------------                      ----------------                    -------------
 Scan table QR  -> /t/<token>
-Browse menu (search, veg filter)
+Browse menu (search, category tabs, grid/list layouts)
 Add to cart, add a note
 Place order  ------------------->     /kitchen  new order appears
                                       Accept -> Preparing -> Ready
@@ -56,9 +58,15 @@ Order online: pickup or delivery ->   Kitchen + service feed
 
 | URL | Who | What |
 |-----|-----|------|
+| `/` | everyone | Welcome page with customer login and registration |
+| `/login` | customer, staff, admin | Role-selected sign in; redirects to the matching dashboard |
+| `/register` | public | Customer-only account registration |
+| `/customer` | customer | Account order history and tracking links |
 | `/t/<token>` | customer | Menu, cart, call waiter, ask bill (the QR opens this) |
 | `/online` | customer | Menu and checkout without a dine-in table |
-| `/online/order` | customer | Validated pickup/delivery order creation |
+| `/online/order` | signed-in customer | Validated pickup/delivery order creation (401 + login redirect otherwise) |
+| `/welcome-qr.png` | everyone | Real QR for the welcome page (`?t=<table token>` for a table) |
+| `/scan/validate` | everyone | Checks a pasted/scanned table QR link |
 | `/o/<id>` | customer | Live order status, cancel while still "New" |
 | `/kitchen` | kitchen, admin | Live dine-in and online order board |
 | `/floor` | waiter, admin | Ready orders, tables, waiter/bill calls |
@@ -72,7 +80,11 @@ Order online: pickup or delivery ->   Kitchen + service feed
 
 ## Set up your real restaurant
 
-1. Log in as `admin`, open **Menu**, add categories and dishes (or delete the demo ones).
+1. Log in as `admin`, open **Menu**, create your categories (name, description, image, visible/hidden) and dishes
+   (name, description, price, veg/non-veg, photo, availability). The menu is 100% manager-controlled: there is no
+   sample data, and a dish without a photo shows a neutral placeholder, never a stock food photo.
+   Coming from an older version that had the sample menu? Run `python cleanup_demo_menu.py` (dry run) and then
+   `python cleanup_demo_menu.py --apply` to remove only the confirmed sample rows (a backup is made first).
 2. Open **Tables**, add your tables, click **Print all QR codes** and stick one on each table.
 3. For QR codes that work on customers' phones, set the public address first, otherwise
    they point to `localhost`:
@@ -85,7 +97,7 @@ Order online: pickup or delivery ->   Kitchen + service feed
 6. The welcome page scanner uses the browser's `BarcodeDetector` API where supported.
    Customers can always use their phone camera to scan the printed per-table QR.
 
-Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
+Settings (environment variables): `REQUIRE_LOGIN_TABLE_ORDERS` (set `1` to also require login for table QR orders), `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
 `BASE_URL`, `SECRET_KEY`, `DB_PATH`, `UPLOAD_DIR`, `PORT`, `ORDER_LIMIT`.
 
 ## Built-in safety
@@ -93,7 +105,7 @@ Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default
 - Prices and totals are calculated on the server from the database. The browser cannot change them.
 - Sold-out or deleted items are rejected at checkout.
 - Each QR token is random, order links are unguessable, and customers only see their own order.
-- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), safe login redirects.
+- CSRF protection, hashed passwords, role checks (staff cannot open admin pages), role-specific login redirects.
 - Image upload validation and re-encoding, upload size cap, per-table order limit (stops spam).
 - CSV export neutralises spreadsheet-formula text typed by customers.
 - Table IDs are resolved server-side from random QR tokens; online orders have no table ID.

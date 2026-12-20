@@ -1,75 +1,147 @@
 {% extends "base.html" %}
 {% block title %}{{ table.name ~ ' menu' if table else 'Order online' }}{% endblock %}
-{% block bodyattrs %}data-token="{{ table.token if table else '' }}" data-tax="{{ TAX_PERCENT }}" data-order-mode="{{ order_mode }}" class="cust"{% endblock %}
-{% block mainclass %}narrowc{% endblock %}
+{% block bodyattrs %}data-token="{{ table.token if table else '' }}" data-tax="{{ TAX_PERCENT }}" data-order-mode="{{ order_mode }}" data-require-login="{{ 1 if require_login else 0 }}" data-authed="{{ 1 if customer else 0 }}" data-login-url="{{ login_url }}" class="cust menu-page"{% endblock %}
+{% block topbar %}{% endblock %}
+{% block mainclass %}menu-main{% endblock %}
 {% block content %}
-<div class="mhead">
-  <div>
-    <h1>{{ RESTAURANT_NAME }}</h1>
-    <span class="chip">{{ table.name if table else 'Order online' }}</span>
+<header class="menu-header">
+  <div class="menu-brand" aria-label="Mishti Cafe">
+    <span class="menu-brand-mark" aria-hidden="true">♨</span>
+    <span class="menu-brand-name">MISHTI<small>CAFE</small></span>
   </div>
-  {% if table %}
-  <div class="mact">
-    <button type="button" class="btn ghost sm" id="callWaiter">🔔 Call waiter</button>
-    <button type="button" class="btn ghost sm" id="callBill">🧾 Ask bill</button>
+  <button class="menu-cart mc-icon-btn" type="button" id="openCart" aria-label="Open shopping cart, 0 items">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 4h2l2.2 10.1a2 2 0 0 0 2 1.6h8.5a2 2 0 0 0 2-1.6L21 8H6"/>
+      <circle cx="10" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/>
+    </svg>
+    <span class="menu-cart-count" id="cartCount" aria-live="polite">0</span>
+  </button>
+</header>
+
+<section class="menu-hero">
+  <div class="menu-hero-inner">
+    <p class="menu-eyebrow">A LITTLE TASTE OF MISHTI</p>
+    <h1>Explore Our Menu</h1>
+    <p class="menu-hero-subtitle">Discover something delicious at Mishti.</p>
+    {% if table %}
+    <div class="menu-table-context">
+      <span class="menu-table-dot" aria-hidden="true"></span>
+      Dining at {{ table.name }}
+      <div class="menu-service-actions">
+        <button type="button" class="mc-btn mc-btn--outline" id="callWaiter">Call waiter</button>
+        <button type="button" class="mc-btn mc-btn--outline" id="callBill">Ask for bill</button>
+      </div>
+    </div>
+    {% else %}
+    <span class="menu-order-context">Pickup and delivery available</span>
+    {% endif %}
   </div>
+</section>
+
+<div class="menu-content">
+  {% if grouped %}
+  <div class="menu-toolbar">
+    <label class="menu-search" for="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/>
+      </svg>
+      <input id="search" type="search" placeholder="Search dishes..." aria-label="Search dishes">
+      <button class="menu-search-clear mc-icon-btn" id="clearSearch" type="button" aria-label="Clear search" hidden>×</button>
+    </label>
+    <div class="menu-layout-toggle" role="group" aria-label="Menu layout">
+      <button type="button" class="is-active" data-layout="grid" aria-label="Grid view" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+          <rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+        </svg>
+      </button>
+      <button type="button" data-layout="list" aria-label="List view" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 5h12M9 12h12M9 19h12"/><circle cx="4" cy="5" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="19" r="1"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <nav class="menu-categories" id="cats" aria-label="Menu categories">
+    <button type="button" class="menu-category is-active" data-category="all" aria-pressed="true">All Items</button>
+    {% for c, its in grouped %}
+      <button type="button" class="menu-category" data-category="{{ c.id }}" aria-pressed="false">{{ c.name }}</button>
+    {% endfor %}
+  </nav>
+
+  <div class="menu-results grid-view" id="menuResults">
+    {% for c, its in grouped %}
+    <section class="cat" id="cat{{ c.id }}" data-category-id="{{ c.id }}">
+      <div class="menu-section-heading">
+        <div class="menu-section-main">
+          <span class="menu-cat-thumb">
+            {% if c.image %}<img src="{{ url_for('uploaded', filename=c.image) }}" alt="{{ c.name }}" loading="lazy">{% else %}<span class="photo-placeholder" aria-hidden="true"></span>{% endif %}
+          </span>
+          <div>
+            <p class="menu-section-kicker">MADE WITH CARE</p>
+            <h2>{{ c.name }}</h2>
+            {% if c.description %}<p class="menu-section-desc">{{ c.description }}</p>{% endif %}
+          </div>
+        </div>
+        <span>{{ its|length }} {{ 'dish' if its|length == 1 else 'dishes' }}</span>
+      </div>
+      <div class="menu-item-grid">
+        {% for i in its %}
+        <article class="item menu-item{{ ' off' if not i.available }}" id="item{{ i.id }}" data-id="{{ i.id }}"
+                 data-name="{{ i.name }}" data-price="{{ i.price }}" data-veg="{{ i.veg }}"
+                 data-image="{{ url_for('uploaded', filename=i.image) if i.image else '' }}"
+                 data-search="{{ (i.name ~ ' ' ~ i.description)|lower }}">
+          <div class="menu-item-photo">
+            {# exactly the photo saved for this item; no photo -> neutral placeholder, never another food image #}
+            <span class="photo-placeholder" aria-hidden="true"></span>
+            {% if i.image %}<img class="menu-photo" loading="lazy" src="{{ url_for('uploaded', filename=i.image) }}" alt="{{ i.name }}">{% endif %}
+            {% if not i.available %}<span class="menu-sold-out">Sold out</span>{% endif %}
+            <span class="menu-diet {{ 'is-veg' if i.veg else 'is-nonveg' }}">
+              <span class="vd {{ 'veg' if i.veg else 'nonveg' }}" aria-hidden="true"></span>
+              {{ 'Veg' if i.veg else 'Non-Veg' }}
+            </span>
+          </div>
+          <div class="menu-item-body">
+            <h3 class="nm">{{ i.name }}</h3>
+            {% if i.description %}<p class="desc">{{ i.description }}</p>{% endif %}
+            <div class="menu-item-footer">
+              <strong class="price">{{ i.price|inr }}</strong>
+              {% if i.available %}
+              <div class="menu-quantity">
+                <button type="button" class="add mc-btn" data-act="add">Add to Cart</button>
+                <div class="stepper" hidden>
+                  <button type="button" data-act="minus" aria-label="Remove one">−</button>
+                  <b class="q">1</b>
+                  <button type="button" data-act="plus" aria-label="Add one">+</button>
+                </div>
+              </div>
+              {% endif %}
+            </div>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  <p id="noMatch" class="menu-no-match" hidden>No dishes match your search.</p>
   {% else %}
-  <a class="btn ghost sm" href="{{ url_for('index') }}">Home</a>
+  <div class="menu-empty">
+    <h2>No menu items available yet.</h2>
+    <p>Please check back soon, or ask our team for today's selection.</p>
+    {% if role == 'admin' %}
+    <a class="btn" href="{{ url_for('admin_menu') }}">Create your first category</a>
+    {% endif %}
+  </div>
   {% endif %}
 </div>
 
-<div class="tools">
-  <input id="search" type="search" placeholder="Search dishes…" aria-label="Search dishes">
-  <label class="vegtoggle"><input type="checkbox" id="vegOnly"> <span class="vd veg"></span> Veg only</label>
-</div>
-
-{% if grouped %}
-<nav class="cats" id="cats">
-  {% for c, its in grouped %}<a href="#cat{{ c.id }}">{{ c.emoji }} {{ c.name }}</a>{% endfor %}
-</nav>
-
-{% for c, its in grouped %}
-<section class="cat" id="cat{{ c.id }}">
-  <h2>{{ c.emoji }} {{ c.name }}</h2>
-  {% for i in its %}
-  <article class="item{{ ' off' if not i.available }}" id="item{{ i.id }}" data-id="{{ i.id }}"
-           data-name="{{ i.name }}" data-price="{{ i.price }}" data-veg="{{ i.veg }}"
-           data-search="{{ (i.name ~ ' ' ~ i.description)|lower }}">
-    <div class="info">
-      <div class="nm"><span class="vd {{ 'veg' if i.veg else 'nonveg' }}" title="{{ 'Veg' if i.veg else 'Non-veg' }}"></span>{{ i.name }}</div>
-      {% if i.description %}<p class="desc">{{ i.description }}</p>{% endif %}
-      <div class="price">{{ i.price|inr }}</div>
-    </div>
-    <div class="pic">
-      {% if i.image %}<img loading="lazy" src="{{ url_for('uploaded', filename=i.image) }}" alt="{{ i.name }}">
-      {% else %}<div class="ph">{{ c.emoji }}</div>{% endif %}
-      {% if i.available %}
-        <button type="button" class="add" data-act="add">ADD</button>
-        <div class="stepper" hidden>
-          <button type="button" data-act="minus" aria-label="Remove one">−</button>
-          <b class="q">1</b>
-          <button type="button" data-act="plus" aria-label="Add one">+</button>
-        </div>
-      {% else %}<div class="soldout">Sold out</div>{% endif %}
-    </div>
-  </article>
-  {% endfor %}
-</section>
-{% endfor %}
-<p id="noMatch" class="muted center" hidden>No dishes match your search.</p>
-{% else %}
-<div class="card center"><p>The menu is being updated. Please ask the staff.</p></div>
-{% endif %}
-
-<div class="cartbar" id="cartBar" hidden>
-  <button type="button" id="openCart"><span id="cartCount">0</span> items · <b id="cartTotal">₹0</b><span class="go">View cart ›</span></button>
-</div>
-
 <div class="sheet" id="sheet" hidden>
-  <div class="sheetbox" role="dialog" aria-label="Your cart">
+  <div class="sheetbox" role="dialog" aria-modal="true" aria-label="Your cart">
     <div class="sheethead">
-      <h2>{% if table %}Your order · {{ table.name }}{% else %}Online checkout{% endif %}</h2>
-      <button type="button" class="x" id="closeCart" aria-label="Close">✕</button>
+      <div><p class="cart-kicker">YOUR SELECTION</p><h2>{% if table %}Your order · {{ table.name }}{% else %}Online checkout{% endif %}</h2></div>
+      <button type="button" class="x mc-icon-btn" id="closeCart" aria-label="Close cart">×</button>
     </div>
     <div id="cartLines"></div>
     <div class="sums">
@@ -78,34 +150,35 @@
       <div class="grand"><span>Total</span><b id="sTotal">₹0</b></div>
     </div>
     <label>Your name{% if table %} (optional){% endif %}
-      <input id="custName" maxlength="60" {% if not table %}required{% endif %}
+      <input id="custName" maxlength="60" value="{{ customer.full_name if customer else '' }}" {% if not table %}required{% endif %}
              placeholder="{{ 'So the waiter knows it is you' if table else 'Name for this order' }}">
     </label>
     {% if not table %}
-    <label>Mobile number<input id="custPhone" type="tel" maxlength="30" autocomplete="tel" required placeholder="For order updates"></label>
+    <label>Mobile number<input id="custPhone" name="phone" type="tel" maxlength="10" minlength="10" inputmode="numeric"
+      pattern="[0-9]{10}" autocomplete="tel-national" value="{{ customer.phone if customer and customer.phone else '' }}" required placeholder="For order updates"></label>
     <label>Pickup or delivery
-      <select id="fulfillment">
+      <select id="fulfillment" required>
         <option value="pickup">Pickup</option>
         <option value="delivery">Delivery</option>
       </select>
     </label>
     <div id="addressWrap" hidden>
-      <label>Delivery address<textarea id="custAddress" rows="2" maxlength="300" autocomplete="street-address" placeholder="House, street and area"></textarea></label>
+      <label>Delivery address<textarea id="custAddress" name="address" rows="2" maxlength="300" autocomplete="street-address" placeholder="House, street and area"></textarea></label>
     </div>
     <label>Payment
-      <select id="paymentMethod">
+      <select id="paymentMethod" required>
         <option value="counter">Pay at pickup</option>
         <option value="cod" hidden>Cash on delivery</option>
       </select>
     </label>
     {% endif %}
-    <label>Note for the kitchen (optional)<textarea id="custNote" rows="2" maxlength="300" placeholder="Less spicy, no onion…"></textarea></label>
+    <label>Note for the kitchen (optional)<textarea id="custNote" rows="2" maxlength="300" placeholder="Less spicy, no onion..."></textarea></label>
     <div id="cartErr" class="flash error" hidden></div>
     <button type="button" class="btn big full" id="placeOrder">{% if table %}Place order{% else %}Place online order{% endif %}</button>
-    <p class="muted small center">{% if table %}Pay at the table when you finish.{% else %}Payment is collected at pickup or delivery; no online payment is taken here.{% endif %} Prices are confirmed by the restaurant.</p>
+    <p class="cart-payment-note">{% if table %}Pay at the table when you finish.{% else %}Payment is collected at pickup or delivery; no online payment is taken here.{% endif %} Prices are confirmed by the restaurant.</p>
     <div id="myOrders" class="myorders" hidden><h3>Your earlier orders</h3><ul id="myOrdersList"></ul></div>
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/menu.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/menu.js', v='mishti-menu-3') }}"></script>{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Customer registration{% endblock %}
+{% block topbar %}{% endblock %}
+{% block content %}
+<div class="card tiny">
+  <h1>Create your account</h1>
+  <p class="muted">Customer registration only.</p>
+  <form method="post">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <label>Full name
+      <input name="full_name" maxlength="80" autocomplete="name" value="{{ request.form.get('full_name', '') }}" required>
+    </label>
+    <label>Username
+      <input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]+" autocomplete="username"
+             value="{{ request.form.get('username', '') }}" required>
+    </label>
+    <label>Contact number
+      <input name="phone" type="tel" maxlength="10" minlength="10" inputmode="numeric" pattern="[0-9]{10}"
+             autocomplete="tel-national" value="{{ request.form.get('phone', '') }}" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" minlength="10" autocomplete="new-password" required>
+    </label>
+    <label>Confirm password
+      <input type="password" name="confirm_password" minlength="10" autocomplete="new-password" required>
+    </label>
+    <button class="btn full" type="submit">Register as customer</button>
+  </form>
+  <p class="center small">Already have an account? <a href="{{ url_for('login', next=next) }}">Login</a></p>
+</div>
+{% endblock %}

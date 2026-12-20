@@ -2,11 +2,12 @@
 {% block title %}Floor{% endblock %}
 {% block content %}
 <div class="head">
-  <div><h1>Floor</h1><p class="muted">Tables, waiter calls and billing. Refreshes every 5 seconds.</p></div>
+  <div><h1>Floor</h1><p class="muted">Refresh to check table activity and waiter calls.</p></div>
+  <button class="btn ghost" type="button" id="refreshFeed">Refresh</button>
   <button class="btn ghost" type="button" id="soundBtn">🔔 Enable sound</button>
 </div>
 <div id="feed" data-url="{{ url_for('floor_feed') }}">
   {% include "_floor_tables.html" %}
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/live.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/live.js', v='manual-1') }}"></script>{% endblock %}

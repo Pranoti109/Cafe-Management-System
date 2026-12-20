@@ -3,30 +3,73 @@
 {% block content %}
 <div class="head">
   <h1>Menu</h1>
-  <a class="btn" href="{{ url_for('admin_item') }}">＋ Add item</a>
+  {% if cats %}<a class="btn" href="{{ url_for('admin_item') }}">＋ Add item</a>{% endif %}
 </div>
 
-<form method="post" action="{{ url_for('admin_category') }}" class="card inlineform">
-  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-  <input type="hidden" name="action" value="add">
-  <input name="emoji" maxlength="4" placeholder="🍕" class="emoji" aria-label="Emoji">
-  <input name="name" maxlength="40" placeholder="New category (e.g. Starters)" required>
-  <button class="btn" type="submit">Add category</button>
-</form>
+<section class="card">
+  <h2 class="card-title">{{ 'Add a category' if cats else 'Create your first category' }}</h2>
+  <form method="post" action="{{ url_for('admin_category') }}" enctype="multipart/form-data" class="catform">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="add">
+    <div class="catform-row">
+      <label class="inline-field-label emoji-field">Emoji
+        <input name="emoji" maxlength="4" placeholder="🍽️" class="emoji" aria-label="Emoji">
+      </label>
+      <label class="inline-field-label">Category name
+        <input name="name" maxlength="40" placeholder="Category name" required>
+      </label>
+      <label class="inline-field-label">Status
+        <select name="active"><option value="1">Visible to customers</option><option value="0">Hidden</option></select>
+      </label>
+    </div>
+    <label>Description (optional)
+      <input name="description" maxlength="200" placeholder="Short description shown above the dishes">
+    </label>
+    <label>Category image (optional)
+      <input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif" data-preview="addCatPreview">
+    </label>
+    <img class="photo small is-hidden" id="addCatPreview" alt="Selected category image preview">
+    <button class="btn" type="submit">Add category</button>
+  </form>
+</section>
 
 {% for c in cats %}
 <section class="card">
-  <form method="post" action="{{ url_for('admin_category') }}" class="inlineform cathead">
+  <form method="post" action="{{ url_for('admin_category') }}" enctype="multipart/form-data" class="catform">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="id" value="{{ c.id }}">
-    <input name="emoji" value="{{ c.emoji }}" maxlength="4" class="emoji" aria-label="Emoji">
-    <input name="name" value="{{ c.name }}" maxlength="40" required aria-label="Category name">
-    <button class="btn ghost sm" name="action" value="rename" type="submit">Save</button>
-    <button class="btn ghost danger sm" name="action" value="delete" type="submit" onclick="return confirm('Delete this category?')">Delete</button>
+    <div class="catform-row">
+      <span class="admin-thumb admin-thumb-cat">
+        {% if c.image %}<img src="{{ url_for('uploaded', filename=c.image) }}" alt="{{ c.name }}">{% else %}<span class="photo-placeholder" aria-hidden="true"></span>{% endif %}
+      </span>
+      <label class="inline-field-label emoji-field">Emoji
+        <input name="emoji" value="{{ c.emoji }}" maxlength="4" class="emoji" aria-label="Emoji">
+      </label>
+      <label class="inline-field-label">Category name
+        <input name="name" value="{{ c.name }}" maxlength="40" required>
+      </label>
+      <label class="inline-field-label">Status
+        <select name="active"><option value="1" {{ 'selected' if c.active }}>Visible to customers</option><option value="0" {{ 'selected' if not c.active }}>Hidden</option></select>
+      </label>
+    </div>
+    <label>Description (optional)
+      <input name="description" value="{{ c.description }}" maxlength="200">
+    </label>
+    <label>{{ 'Replace category image' if c.image else 'Category image (optional)' }}
+      <input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif">
+    </label>
+    {% if c.image %}<label class="chk"><input type="checkbox" name="remove_photo" value="1"> Remove current image</label>{% endif %}
+    <div class="catform-actions">
+      <button class="btn ghost sm" name="action" value="rename" type="submit">Save category</button>
+      <button class="btn ghost danger sm" name="action" value="delete" type="submit" onclick="return confirm('Delete this category?')">Delete</button>
+    </div>
   </form>
   <ul class="adminlist">
     {% for i in items if i.category_id == c.id %}
     <li id="i{{ i.id }}" class="{{ 'off' if not i.available }}">
+      <span class="admin-thumb">
+        {% if i.image %}<img src="{{ url_for('uploaded', filename=i.image) }}" alt="{{ i.name }}" loading="lazy">{% else %}<span class="photo-placeholder" aria-hidden="true"></span>{% endif %}
+      </span>
       <span class="vd {{ 'veg' if i.veg else 'nonveg' }}"></span>
       <div class="grow"><b>{{ i.name }}</b> <span class="muted">{{ i.price|inr }}</span></div>
       <form method="post" action="{{ url_for('admin_item_toggle', iid=i.id) }}">
@@ -39,10 +82,11 @@
         <button class="btn ghost danger sm" type="submit">✕</button>
       </form>
     </li>
-    {% else %}<li class="muted">No items in this category yet.</li>{% endfor %}
+    {% else %}<li class="muted">No items in this category yet. <a href="{{ url_for('admin_item') }}">Add the first item</a>.</li>{% endfor %}
   </ul>
 </section>
 {% else %}
-<div class="card center"><p class="muted">Add a category first, then add dishes to it.</p></div>
+<div class="card center"><p class="muted">No menu items available yet. Create your first category above, then add dishes to it.</p></div>
 {% endfor %}
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/preview.js', v='mishti-preview-1') }}"></script>{% endblock %}

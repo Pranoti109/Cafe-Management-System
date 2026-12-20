@@ -1,6 +1,7 @@
 """End-to-end tests:  python -m unittest discover -s tests -v"""
 import io
 import os
+from urllib.parse import unquote
 import sqlite3
 import sys
 import tempfile
@@ -42,9 +43,26 @@ def csrf(client, path="/"):
 
 def staff(user="admin", pwd="admin123"):
     c = portal.app.test_client()
-    r = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": user, "password": pwd})
+    login_type = "admin" if user == "admin" else "staff"
+    r = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": user, "password": pwd,
+                               "login_type": login_type})
     assert r.status_code == 302, r.data[:200]
     c.get("/kitchen")  # make sure a fresh token exists after login
+    return c
+
+
+_customer_counter = [0]
+
+
+def customer(prefix="cust"):
+    """A client signed in as a freshly registered customer (online orders need a customer login)."""
+    _customer_counter[0] += 1
+    n = _customer_counter[0]
+    c = portal.app.test_client()
+    r = c.post("/register", data={
+        "_csrf": csrf(c, "/register"), "full_name": f"Test Customer {n}", "username": f"{prefix}_{n}",
+        "phone": "9876543210", "password": "CustomerPass123", "confirm_password": "CustomerPass123"})
+    assert r.status_code == 302, r.data[:200]
     return c
 
 
@@ -79,14 +97,47 @@ class RestaurantTest(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_public_pages_and_menu(self):
         c = portal.app.test_client()
-        self.assertEqual(c.get("/").status_code, 200)
+        welcome = c.get("/")
+        self.assertEqual(welcome.status_code, 200)
+        self.assertIn(b"Login", welcome.data)
+        self.assertIn(b"Register", welcome.data)
+        self.assertIn(b"Order Online", welcome.data)
+        self.assertIn(b'class="mw-online-btn"', welcome.data)
+        self.assertNotIn(b"mw-auth-order", welcome.data)
+        self.assertIn(b"Taste of Togetherness", welcome.data)
         page = c.get(f"/t/{self.token}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Paneer Masala", page.data)
         self.assertIn(b"Sold out", page.data)
         self.assertEqual(c.get("/t/doesnotexist").status_code, 404)
+        online = c.get("/online")
+        self.assertEqual(online.status_code, 200)
+        self.assertIn(b"Explore Our Menu", online.data)
+        self.assertIn(b"All Items", online.data)
+        self.assertIn(b"Grid view", online.data)
+        self.assertIn(b"List view", online.data)
+        self.assertIn(b"Add to Cart", online.data)
+        self.assertNotIn(b"Veg only", online.data)
+        self.assertNotIn(b">Home</a>", online.data)
+        self.assertNotIn(b"menu-curry.jpg", online.data)        # no stock/fallback food photos any more
+        self.assertNotIn(b"/static/images/menu-", online.data.replace(b"menu-hero.jpg", b""))
         self.assertEqual(c.get("/kitchen").status_code, 302)       # login required
         self.assertEqual(c.get("/admin").status_code, 302)
+
+    def test_welcome_header_shows_auth_actions_for_signed_in_roles(self):
+        admin = staff()
+        welcome = admin.get("/").data
+        self.assertIn(b'href="/login">Login</a>', welcome)
+        self.assertIn(b'href="/register">Register</a>', welcome)
+        self.assertNotIn(b"Dashboard", welcome)
+        self.assertNotIn(b"Work area", welcome)
+
+    def test_auth_pages_hide_navigation_for_signed_in_users(self):
+        admin = staff()
+        for path in ("/login", "/register"):
+            with self.subTest(path=path):
+                page = admin.get(path).data
+                self.assertNotIn(b'class="topbar"', page)
 
     def test_order_prices_come_from_server(self):
         c, r = self.order([{"id": self.ids["Paneer Masala"], "qty": 2},
@@ -104,12 +155,12 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(c.get("/o/not-a-real-id").status_code, 404)
 
     def test_online_checkout_creates_unassigned_order_and_tracks_it(self):
-        c = portal.app.test_client()
+        c = customer()
         token = csrf(c, "/online")
         self.assertEqual(c.get("/online").status_code, 200)
         body = {
             "items": [{"id": self.ids["Paneer Masala"], "qty": 2}],
-            "name": "Asha", "phone": "+91 98765 43210", "fulfillment": "pickup",
+            "name": "Asha", "phone": "9876543210", "fulfillment": "pickup",
             "address": "", "payment_method": "counter", "note": "No onion",
         }
         response = c.post("/online/order", json=body, headers={"X-CSRF-Token": token})
@@ -119,7 +170,7 @@ class RestaurantTest(unittest.TestCase):
         self.assertIsNone(order["table_id"])
         self.assertEqual(order["order_type"], "online")
         self.assertEqual(order["fulfillment"], "pickup")
-        self.assertEqual(order["customer_phone"], "+91 98765 43210")
+        self.assertEqual(order["customer_phone"], "9876543210")
         self.assertEqual(order["payment_status"], "unpaid")
         self.assertEqual(order["payment_method"], "counter")
         status = c.get(f"/o/{pid}")
@@ -136,7 +187,7 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) n FROM orders WHERE public_id=?", pid)[0]["n"], 1)
 
     def test_online_payment_requires_manager_confirmation(self):
-        c = portal.app.test_client()
+        c = customer()
         token = csrf(c, "/online")
         response = c.post("/online/order", json={
             "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
@@ -156,6 +207,31 @@ class RestaurantTest(unittest.TestCase):
         self.assertEqual(sql("SELECT COUNT(*) n FROM payment_records WHERE order_id=?", oid)[0]["n"], 1)
         self.assertIn(b"Online", admin.get("/admin/payments").data)
 
+    def test_online_checkout_requires_exactly_ten_ascii_digits(self):
+        cases = [
+            ("", "Mobile number is required."),
+            ("987654321", "Please enter a valid 10-digit mobile number."),
+            ("98765432101", "Only 10 numeric digits are allowed."),
+            ("98765abcde", "Only 10 numeric digits are allowed."),
+            ("98765 43210", "Only 10 numeric digits are allowed."),
+            ("+9198765432", "Only 10 numeric digits are allowed."),
+            ("٠١٢٣٤٥٦٧٨٩", "Only 10 numeric digits are allowed."),
+        ]
+        c = customer()
+        with c.session_transaction() as sess:
+            sql("UPDATE users SET phone=NULL WHERE id=?", sess["uid"])    # no saved number to fall back on
+        token = csrf(c, "/online")
+        previous_orders = sql("SELECT COUNT(*) n FROM orders WHERE order_type='online'")[0]["n"]
+        for phone, message in cases:
+            response = c.post("/online/order", json={
+                "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+                "name": "Asha", "phone": phone, "fulfillment": "pickup",
+                "address": "", "payment_method": "counter",
+            }, headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 400, phone)
+            self.assertEqual(response.get_json()["error"], message)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders WHERE order_type='online'")[0]["n"], previous_orders)
+
     def test_kitchen_and_waiter_roles_are_separated(self):
         admin = staff()
         post_form(admin, "/admin/staff", action="add", full_name="Kitchen Cook",
@@ -163,6 +239,18 @@ class RestaurantTest(unittest.TestCase):
         post_form(admin, "/admin/staff", action="add", full_name="Floor Waiter",
                   username="waiter1", password="WaiterPass123", role="waiter")
         self.assertEqual(admin.get("/admin/staff").status_code, 200)
+        kitchen_login = portal.app.test_client()
+        kitchen_response = kitchen_login.post("/login", data={
+            "_csrf": csrf(kitchen_login, "/login"), "login_type": "staff",
+            "username": "cook1", "password": "KitchenPass123",
+        })
+        self.assertTrue(kitchen_response.headers["Location"].endswith("/kitchen"))
+        waiter_login = portal.app.test_client()
+        waiter_response = waiter_login.post("/login", data={
+            "_csrf": csrf(waiter_login, "/login"), "login_type": "staff",
+            "username": "waiter1", "password": "WaiterPass123",
+        })
+        self.assertTrue(waiter_response.headers["Location"].endswith("/floor"))
         c, response = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
         self.assertEqual(response.status_code, 200)
         oid = sql("SELECT id FROM orders WHERE public_id=?", response.get_json()["pid"])[0]["id"]
@@ -208,6 +296,7 @@ class RestaurantTest(unittest.TestCase):
         pid = r.get_json()["pid"]
         oid = sql("SELECT id FROM orders WHERE public_id=?", pid)[0]["id"]
         kitchen = staff("staff", "staff123")
+        self.assertIn(b'id="refreshFeed"', kitchen.get("/kitchen").data)
         feed = kitchen.get("/kitchen/feed")
         self.assertEqual(feed.status_code, 200)
         self.assertIn(b"Paneer Masala", feed.data)
@@ -250,6 +339,7 @@ class RestaurantTest(unittest.TestCase):
 
         self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
         admin = staff()
+        self.assertIn(b'id="refreshFeed"', admin.get("/floor").data)
         table_id = sql("SELECT id FROM tables")[0]["id"]
         self.assertIn(b"Wants bill", admin.get("/floor/feed").data)
         bill = admin.get(f"/bill/{table_id}")
@@ -301,12 +391,406 @@ class RestaurantTest(unittest.TestCase):
 
     def test_login_security(self):
         c = portal.app.test_client()
+        page = c.get("/login")
+        self.assertIn(b"Customer", page.data)
+        self.assertIn(b"Staff", page.data)
+        self.assertIn(b"Admin", page.data)
         tok = csrf(c, "/login")
-        bad = c.post("/login", data={"_csrf": tok, "username": "admin", "password": "wrong"})
+        bad = c.post("/login", data={"_csrf": tok, "username": "admin", "password": "wrong",
+                                     "login_type": "admin"})
         self.assertEqual(bad.status_code, 401)
-        r = c.post("/login?next=//evil.com", data={"_csrf": tok, "username": "admin", "password": "admin123"})
+        r = c.post("/login?next=//evil.com", data={"_csrf": tok, "username": "admin",
+                                                   "password": "admin123", "login_type": "admin"})
         self.assertNotIn("evil.com", r.headers["Location"])
+        self.assertTrue(r.headers["Location"].endswith("/admin"))
+        mismatch = c.post("/login", data={"_csrf": csrf(c, "/login"), "username": "admin",
+                                          "password": "admin123", "login_type": "customer"})
+        self.assertEqual(mismatch.status_code, 401)
         self.assertEqual(portal.app.test_client().post("/login", data={"username": "admin"}).status_code, 400)
+
+    def test_customer_registration_order_history_and_role_boundaries(self):
+        c = portal.app.test_client()
+        token = csrf(c, "/register")
+        response = c.post("/register", data={
+            "_csrf": token, "full_name": "Asha Customer", "username": "asha_customer",
+            "phone": "9876543210", "password": "CustomerPass123",
+            "confirm_password": "CustomerPass123", "role": "admin",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/customer"))
+        user = sql("SELECT * FROM users WHERE username='asha_customer'")[0]
+        self.assertEqual(user["role"], "customer")
+        self.assertEqual(user["phone"], "9876543210")
+        self.assertEqual(c.get("/customer").status_code, 200)
+        self.assertEqual(c.get("/admin").status_code, 403)
+        self.assertEqual(c.get("/kitchen").status_code, 403)
+
+        with c.session_transaction() as session:
+            csrf_token = session["_csrf"]
+        placed = c.post("/online/order", json={
+            "items": [{"id": self.ids["Paneer Masala"], "qty": 1}],
+            "name": "Asha Customer", "phone": "9876543210",
+            "fulfillment": "pickup", "address": "", "payment_method": "counter",
+        }, headers={"X-CSRF-Token": csrf_token})
+        self.assertEqual(placed.status_code, 200, placed.data)
+        order = sql("SELECT customer_id FROM orders WHERE public_id=?",
+                    placed.get_json()["pid"])[0]
+        self.assertEqual(order["customer_id"], user["id"])
+        self.assertIn(b"Track order", c.get("/customer").data)
+
+        other = portal.app.test_client()
+        other.post("/register", data={
+            "_csrf": csrf(other, "/register"), "full_name": "Other Customer",
+            "username": "other_customer", "phone": "9876543211",
+            "password": "OtherCustomer123", "confirm_password": "OtherCustomer123",
+        })
+        self.assertNotIn(b"Track order", other.get("/customer").data)
+
+        duplicate_client = portal.app.test_client()
+        duplicate = duplicate_client.post("/register", data={
+            "_csrf": csrf(duplicate_client, "/register"),
+            "full_name": "Duplicate", "username": "asha_customer",
+            "phone": "9876543210", "password": "CustomerPass123",
+            "confirm_password": "CustomerPass123",
+        })
+        self.assertEqual(duplicate.status_code, 400)
+
+        login = portal.app.test_client()
+        login_token = csrf(login, "/login")
+        customer_login = login.post("/login", data={
+            "_csrf": login_token, "login_type": "customer",
+            "username": "asha_customer", "password": "CustomerPass123",
+        })
+        self.assertEqual(customer_login.status_code, 302)
+        self.assertTrue(customer_login.headers["Location"].endswith("/customer"))
+
+    def test_registration_requires_exactly_ten_ascii_digits(self):
+        cases = [
+            ("", "Mobile number is required."),
+            ("987654321", "Please enter a valid 10-digit mobile number."),
+            ("98765432101", "Only 10 numeric digits are allowed."),
+            ("98765abcde", "Only 10 numeric digits are allowed."),
+            ("98765 43210", "Only 10 numeric digits are allowed."),
+        ]
+        for index, (phone, message) in enumerate(cases):
+            c = portal.app.test_client()
+            page = c.get("/register")
+            self.assertIn(b'maxlength="10"', page.data)
+            response = c.post("/register", data={
+                "_csrf": csrf(c, "/register"), "full_name": "Asha Customer",
+                "username": "mobile_test_" + str(index), "phone": phone,
+                "password": "CustomerPass123", "confirm_password": "CustomerPass123",
+            })
+            self.assertEqual(response.status_code, 400, phone)
+            self.assertIn(message.encode(), response.data)
+
+    # ---------------------------------------------------------------- 19 welcome QR
+    def test_welcome_page_shows_real_scannable_qr(self):
+        c = portal.app.test_client()
+        page = c.get("/").data.decode()
+        self.assertIn('src="/welcome-qr.png"', page)
+        self.assertNotIn("mw-qr-art\" viewBox", page)               # old decorative SVG is gone
+        qr = c.get("/welcome-qr.png")
+        self.assertEqual(qr.status_code, 200)
+        self.assertTrue(qr.data.startswith(b"\x89PNG"))
+        # table specific
+        tpage = c.get(f"/?t={self.token}").data.decode()
+        self.assertIn(f"/welcome-qr.png?t={self.token}", tpage)
+        self.assertEqual(c.get(f"/welcome-qr.png?t={self.token}").status_code, 200)
+        self.assertEqual(c.get("/welcome-qr.png?t=not-a-table").status_code, 404)
+        self.assertNotIn("welcome-qr.png?t=", c.get("/?t=not-a-table").data.decode())
+        # admin table QR codes still work
+        self.assertEqual(staff().get("/admin/tables/1/qr.png").status_code, 200)
+
+    def test_welcome_qr_decodes_to_the_ordering_urls(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("opencv not installed")
+        c = portal.app.test_client()
+
+        def decode(data):
+            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+            text, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+            return text
+        self.assertEqual(decode(c.get("/welcome-qr.png").data), "http://localhost/online")
+        self.assertEqual(decode(c.get(f"/welcome-qr.png?t={self.token}").data),
+                         f"http://localhost/t/{self.token}")
+
+    # ---------------------------------------------------------------- 20 scan me
+    def test_scan_me_form_markup(self):
+        page = portal.app.test_client().get("/").data.decode()
+        self.assertIn("Add or Paste Table QR Link", page)
+        self.assertIn('class="required-mark"', page)
+        self.assertIn('id="qrLinkInput"', page)
+        self.assertRegex(page, r'id="qrLinkInput"[^>]*\brequired\b')
+        self.assertIn('id="qrLinkError"', page)
+
+    def test_scan_link_validation(self):
+        c = portal.app.test_client()
+        tok = csrf(c, "/")
+
+        def check(link):
+            return c.post("/scan/validate", json={"link": link}, headers={"X-CSRF-Token": tok})
+        r = check("")
+        self.assertEqual((r.status_code, r.get_json()["error"]), (400, "Table QR link is required."))
+        self.assertEqual(check("   ").get_json()["error"], "Table QR link is required.")
+        for bad in ("hello world", "not a url", "javascript:alert(1)", "ftp://localhost/t/" + self.token):
+            self.assertEqual(check(bad).status_code, 400, bad)
+        self.assertIn("not a valid table QR", check("http://localhost/menu").get_json()["error"])
+        self.assertIn("not a valid table QR", check("http://evil.example/t/" + self.token).get_json()["error"])
+        self.assertIn("no longer active", check("http://localhost/t/AAAAAAAAAAAAAAAAAAAA").get_json()["error"])
+        ok = check(f"http://localhost/t/{self.token}")
+        self.assertEqual((ok.status_code, ok.get_json()["url"]), (200, f"/t/{self.token}"))
+        self.assertEqual(check(f"  /t/{self.token}/ ").get_json()["url"], f"/t/{self.token}")
+        # CSRF still required
+        self.assertEqual(c.post("/scan/validate", json={"link": ""}).status_code, 400)
+
+    # ---------------------------------------------------------------- 21 back to home
+    def test_cancelled_order_shows_back_to_home(self):
+        c, r = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
+        pid = r.get_json()["pid"]
+        self.assertNotIn(b"Back to menu", c.get(f"/o/{pid}").data)          # only after cancelling
+        resp = post_form(c, f"/o/{pid}/cancel")
+        self.assertEqual(resp.status_code, 302)
+        page = c.get(f"/o/{pid}").data.decode()
+        self.assertIn("Back to menu", page)
+        self.assertIn(f'id="backToHome" href="/t/{self.token}"', page)
+        admin = staff()
+        admin_page = admin.get(f"/o/{pid}").data
+        self.assertNotIn(b'class="topbar"', admin_page)
+
+    def test_order_status_has_themed_cancel_dialog(self):
+        c, r = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
+        page = c.get(f"/o/{r.get_json()['pid']}").data.decode()
+        self.assertIn('id="cancelOrderDialog"', page)
+        self.assertIn('id="keepOrder"', page)
+        self.assertIn('id="confirmCancelOrder"', page)
+        self.assertIn('id="refreshStatus"', page)
+        self.assertNotIn("updates by itself", page)
+        self.assertNotIn("onsubmit=\"return confirm(", page)
+
+    # ---------------------------------------------------------------- 22 authentication
+    ONLINE = {"name": "Asha", "phone": "9876543210", "fulfillment": "pickup",
+              "address": "", "payment_method": "counter"}
+
+    def online_body(self, qty=1):
+        return dict(self.ONLINE, items=[{"id": self.ids["Paneer Masala"], "qty": qty}])
+
+    def test_menu_and_cart_work_without_login(self):
+        c = portal.app.test_client()
+        page = c.get("/online").data.decode()
+        self.assertIn("Paneer Masala", page)
+        self.assertIn("Add to Cart", page)
+        self.assertIn('data-require-login="1"', page)
+        self.assertIn('data-authed="0"', page)
+        self.assertIn("/login?next=/online?checkout", unquote(page))          # where login returns to
+        signed = customer().get("/online").data.decode()
+        self.assertIn('data-authed="1"', signed)
+
+    def test_anonymous_online_order_is_rejected_on_the_server(self):
+        before = sql("SELECT COUNT(*) n FROM orders")[0]["n"]
+        c = portal.app.test_client()
+        tok = csrf(c, "/online")
+        r = c.post("/online/order", json=self.online_body(), headers={"X-CSRF-Token": tok})
+        self.assertEqual(r.status_code, 401)
+        body = r.get_json()
+        self.assertTrue(body["login_required"])
+        self.assertEqual(body["error"], "Please login to your account before placing an order.")
+        self.assertEqual(unquote(body["login_url"]), "/login?next=/online?checkout=1")
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders")[0]["n"], before)
+        # message is shown on the login page that the customer is sent to
+        self.assertIn(b"Please login to your account before placing an order.", c.get(body["login_url"]).data)
+        # no token at all -> still rejected (CSRF) and nothing is created
+        self.assertEqual(portal.app.test_client().post("/online/order", json=self.online_body()).status_code, 400)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders")[0]["n"], before)
+
+    def test_staff_and_admin_sessions_cannot_place_customer_orders(self):
+        before = sql("SELECT COUNT(*) n FROM orders")[0]["n"]
+        for who in (staff("admin", "admin123"), staff("staff", "staff123")):
+            tok = csrf(who, "/online")
+            r = who.post("/online/order", json=self.online_body(), headers={"X-CSRF-Token": tok})
+            self.assertEqual(r.status_code, 401)
+            self.assertTrue(r.get_json()["login_required"])
+            self.assertIn('data-authed="0"', who.get("/online").data.decode())
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders")[0]["n"], before)
+
+    def test_signed_in_customer_can_place_order_and_double_submit_is_ignored(self):
+        c = customer()
+        tok = csrf(c, "/online")
+        first = c.post("/online/order", json=self.online_body(2), headers={"X-CSRF-Token": tok})
+        self.assertEqual(first.status_code, 200, first.data)
+        again = c.post("/online/order", json=self.online_body(2), headers={"X-CSRF-Token": tok})
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.get_json()["pid"], first.get_json()["pid"])
+        self.assertTrue(again.get_json()["duplicate"])
+        mine = sql("SELECT COUNT(*) n FROM orders WHERE customer_id="
+                   "(SELECT customer_id FROM orders WHERE public_id=?)", first.get_json()["pid"])[0]["n"]
+        self.assertEqual(mine, 1)
+        other = c.post("/online/order", json=self.online_body(3), headers={"X-CSRF-Token": tok})
+        self.assertNotEqual(other.get_json()["pid"], first.get_json()["pid"])   # different basket = new order
+
+    def test_expired_or_disabled_customer_session_is_rejected(self):
+        c = customer()
+        tok = csrf(c, "/online")
+        with c.session_transaction() as s:
+            uid = s["uid"]
+        sql("UPDATE users SET active=0 WHERE id=?", uid)
+        r = c.post("/online/order", json=self.online_body(), headers={"X-CSRF-Token": tok})
+        self.assertEqual(r.status_code, 401)
+        sql("UPDATE users SET active=1 WHERE id=?", uid)
+        c2 = portal.app.test_client()
+        tok2 = csrf(c2, "/online")
+        self.assertEqual(c2.post("/online/order", json=self.online_body(),
+                                 headers={"X-CSRF-Token": tok2}).status_code, 401)
+
+    def test_table_orders_stay_open_unless_login_is_switched_on(self):
+        self.assertEqual(self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])[1].status_code, 200)
+        portal.REQUIRE_LOGIN_TABLE_ORDERS = True
+        try:
+            c, r = self.order([{"id": self.ids["Paneer Masala"], "qty": 1}])
+            self.assertEqual(r.status_code, 401)
+            self.assertIn(f"/t/{self.token}", r.get_json()["login_url"].replace("%2F", "/"))
+        finally:
+            portal.REQUIRE_LOGIN_TABLE_ORDERS = False
+
+    def test_login_returns_customer_to_checkout_and_blocks_open_redirects(self):
+        user = customer("ret")
+        with user.session_transaction() as s:
+            uid = s["uid"]
+        username = sql("SELECT username FROM users WHERE id=?", uid)[0]["username"]
+
+        def login(nxt):
+            c = portal.app.test_client()
+            return c.post("/login", data={"_csrf": csrf(c, "/login"), "login_type": "customer",
+                                          "username": username, "password": "CustomerPass123", "next": nxt})
+        self.assertTrue(login("/online?checkout=1").headers["Location"].endswith("/online?checkout=1"))
+        self.assertTrue(login(f"/t/{self.token}?checkout=1").headers["Location"].endswith(f"/t/{self.token}?checkout=1"))
+        for evil in ("//evil.example", "https://evil.example/x", "/admin", "/online?x=1", "\\\\evil"):
+            self.assertTrue(login(evil).headers["Location"].endswith("/customer"), evil)
+        # staff login ignores next
+        c = portal.app.test_client()
+        r = c.post("/login", data={"_csrf": csrf(c, "/login"), "login_type": "admin", "username": "admin",
+                                   "password": "admin123", "next": "/online?checkout=1"})
+        self.assertTrue(r.headers["Location"].endswith("/admin"))
+        # the next value is carried through the login + register pages
+        page = portal.app.test_client().get("/login?next=%2Fonline%3Fcheckout%3D1").data.decode()
+        self.assertIn('name="next" value="/online?checkout=1"', page)
+        reg = portal.app.test_client().get("/register?next=%2Fonline%3Fcheckout%3D1").data.decode()
+        self.assertIn('name="next" value="/online?checkout=1"', reg)
+
+    def test_register_from_checkout_continues_to_checkout(self):
+        c = portal.app.test_client()
+        r = c.post("/register", data={
+            "_csrf": csrf(c, "/register"), "full_name": "New Person", "username": "new_person_x",
+            "phone": "9876543210", "password": "CustomerPass123", "confirm_password": "CustomerPass123",
+            "next": "/online?checkout=1"})
+        self.assertTrue(r.headers["Location"].endswith("/online?checkout=1"))
+
+    # ---------------------------------------------------------------- 24 dynamic menu / images
+    def upload(self, name, color):
+        b = io.BytesIO()
+        Image.new("RGB", (300, 200), color).save(b, "PNG")
+        b.seek(0)
+        return (b, name)
+
+    def test_exact_uploaded_item_image_is_displayed_everywhere(self):
+        admin = staff()
+        cat = sql("SELECT id FROM categories")[0]["id"]
+        admin.get("/admin/menu")
+        r = admin.post("/admin/item/new", data={
+            "_csrf": self._tok(admin), "category_id": str(cat), "name": "Idli", "price": "40", "veg": "1",
+            "available": "1", "photo": self.upload("idli.png", (250, 250, 240))}, content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 302)
+        row = sql("SELECT id,image FROM items WHERE name='Idli'")[0]
+        self.assertTrue(row["image"])
+        self.assertTrue(os.path.exists(os.path.join(portal.UPLOAD_DIR, row["image"])))
+        src = f"/uploads/{row['image']}"
+        for url in ("/online", f"/t/{self.token}", "/admin/menu", f"/admin/item/{row['id']}/edit"):
+            self.assertIn(src, admin.get(url).data.decode(), url)
+        self.assertEqual(admin.get(src).status_code, 200)
+        # a second item with no photo never borrows another picture
+        admin.get("/admin/menu")
+        admin.post("/admin/item/new", data={"_csrf": self._tok(admin), "category_id": str(cat), "name": "Plain Rice",
+                                            "price": "30", "veg": "1", "available": "1"}, content_type="multipart/form-data")
+        page = portal.app.test_client().get("/online").data.decode()
+        block = page[page.index('data-name="Plain Rice"'):]
+        block = block[:block.index("</article>")]
+        self.assertNotIn("<img", block)
+        self.assertIn("photo-placeholder", block)
+        self.assertIn('data-image=""', block)
+        self.assertIn(f'data-image="{src}"', page)            # cart thumbnail source = the saved image
+        # replacing the photo changes only that item, and removes only its own old file
+        other_before = sql("SELECT image FROM items WHERE name='Paneer Masala'")[0]["image"]
+        admin.get("/admin/menu")
+        admin.post(f"/admin/item/{row['id']}/edit", data={
+            "_csrf": self._tok(admin), "category_id": str(cat), "name": "Idli", "price": "40", "veg": "1",
+            "available": "1", "photo": self.upload("new.png", (10, 200, 10))}, content_type="multipart/form-data")
+        new = sql("SELECT image FROM items WHERE id=?", row["id"])[0]["image"]
+        self.assertNotEqual(new, row["image"])
+        self.assertFalse(os.path.exists(os.path.join(portal.UPLOAD_DIR, row["image"])))
+        self.assertTrue(os.path.exists(os.path.join(portal.UPLOAD_DIR, new)))
+        self.assertEqual(sql("SELECT image FROM items WHERE name='Paneer Masala'")[0]["image"], other_before)
+        # deleting the item does not touch images belonging to other items
+        post_form(admin, f"/admin/item/{row['id']}/delete")
+        self.assertFalse(os.path.exists(os.path.join(portal.UPLOAD_DIR, new)))
+        if other_before:
+            self.assertTrue(os.path.exists(os.path.join(portal.UPLOAD_DIR, other_before)))
+
+    def test_invalid_image_files_are_rejected(self):
+        admin = staff()
+        cat = sql("SELECT id FROM categories")[0]["id"]
+        admin.get("/admin/menu")
+        before = sql("SELECT COUNT(*) n FROM items")[0]["n"]
+        for payload, name in ((io.BytesIO(b"<?php echo 1;"), "x.jpg"), (io.BytesIO(b"GIF"), "y.gif")):
+            r = admin.post("/admin/item/new", data={
+                "_csrf": self._tok(admin), "category_id": str(cat), "name": "Bad", "price": "10",
+                "photo": (payload, name)}, content_type="multipart/form-data")
+            self.assertEqual(r.status_code, 400)
+        bmp = io.BytesIO()
+        Image.new("RGB", (20, 20)).save(bmp, "BMP")
+        bmp.seek(0)
+        r = admin.post("/admin/item/new", data={
+            "_csrf": self._tok(admin), "category_id": str(cat), "name": "Bad", "price": "10",
+            "photo": (bmp, "z.bmp")}, content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM items")[0]["n"], before)
+
+    def test_category_image_description_and_visibility(self):
+        admin = staff()
+        admin.get("/admin/menu")
+        r = admin.post("/admin/category", data={
+            "_csrf": self._tok(admin), "action": "add", "name": "South Indian", "emoji": "🍚",
+            "description": "Fresh and steamed", "active": "1",
+            "photo": self.upload("c.png", (180, 90, 30))}, content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 302)
+        cat = sql("SELECT * FROM categories WHERE name='South Indian'")[0]
+        self.assertTrue(cat["image"])
+        post_form(admin, "/admin/item/new", category_id=str(cat["id"]), name="Dosa", price="60", veg="1", available="1")
+        page = portal.app.test_client().get("/online").data.decode()
+        self.assertIn(f"/uploads/{cat['image']}", page)
+        self.assertIn("Fresh and steamed", page)
+        self.assertIn(f"/uploads/{cat['image']}", admin.get("/admin/menu").data.decode())
+        # hide the category: gone from the customer menu and cannot be ordered
+        post_form(admin, "/admin/category", action="rename", id=str(cat["id"]), name="South Indian",
+                  emoji="🍚", description="Fresh and steamed", active="0")
+        self.assertNotIn(b"Dosa", portal.app.test_client().get("/online").data)
+        dosa = sql("SELECT id FROM items WHERE name='Dosa'")[0]["id"]
+        c, resp = self.order([{"id": dosa, "qty": 1}])
+        self.assertEqual(resp.status_code, 409)
+        # rename without an 'active' field keeps the status; removing the image deletes only its file
+        post_form(admin, "/admin/category", action="rename", id=str(cat["id"]), name="South Indian",
+                  emoji="🍚", remove_photo="1")
+        row = sql("SELECT image,active FROM categories WHERE id=?", cat["id"])[0]
+        self.assertIsNone(row["image"])
+        self.assertEqual(row["active"], 0)
+        self.assertFalse(os.path.exists(os.path.join(portal.UPLOAD_DIR, cat["image"])))
+        # bad category image is rejected and nothing is created
+        before = sql("SELECT COUNT(*) n FROM categories")[0]["n"]
+        admin.post("/admin/category", data={"_csrf": self._tok(admin), "action": "add", "name": "Broken",
+                                            "photo": (io.BytesIO(b"nope"), "n.png")}, content_type="multipart/form-data")
+        self.assertEqual(sql("SELECT COUNT(*) n FROM categories")[0]["n"], before)
 
     def test_existing_database_migrates_without_losing_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,11 +840,165 @@ class RestaurantTest(unittest.TestCase):
             self.assertEqual(order["order_type"], "dine_in")
             self.assertEqual(order["table_id"], 1)
             self.assertEqual(order["total"], 5250)
+            self.assertIsNone(order["customer_id"])
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_items").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT role FROM users WHERE id=1").fetchone()[0], "admin")
+            self.assertIn("customer", migrated.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0])
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM order_status_history").fetchone()[0], 1)
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
             migrated.close()
+
+    def test_migration_preserves_online_order_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "online-legacy.db")
+            db = sqlite3.connect(path)
+            db.executescript("""
+                CREATE TABLE users (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                  password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
+                  role TEXT NOT NULL CHECK (role IN ('admin','staff','kitchen','waiter')),
+                  active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE tables (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                  token TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE orders (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT UNIQUE NOT NULL,
+                  number INTEGER NOT NULL, table_id INTEGER REFERENCES tables(id),
+                  order_type TEXT NOT NULL DEFAULT 'dine_in',
+                  fulfillment TEXT NOT NULL DEFAULT 'table',
+                  customer_name TEXT, customer_phone TEXT, delivery_address TEXT, note TEXT,
+                  status TEXT NOT NULL DEFAULT 'placed', payment_status TEXT NOT NULL DEFAULT 'unpaid',
+                  payment_method TEXT, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL,
+                  total INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, paid_at TEXT);
+                INSERT INTO users VALUES (1,'legacy','hash','Legacy Manager','admin',1);
+                INSERT INTO orders VALUES (1,'online-order',1,NULL,'online','delivery','Asha',
+                  '9876543210','12 Market Road','Ring bell','placed','unpaid','cod',
+                  5000,250,5250,'2026-12-19 10:00:00','2026-12-19 10:00:00',NULL);
+            """)
+            db.commit()
+            db.close()
+            previous_path = portal.DB_PATH
+            try:
+                portal.DB_PATH = path
+                portal.init_db()
+            finally:
+                portal.DB_PATH = previous_path
+
+            migrated = sqlite3.connect(path)
+            migrated.row_factory = sqlite3.Row
+            order = migrated.execute(
+                "SELECT * FROM orders WHERE public_id='online-order'").fetchone()
+            self.assertEqual(order["order_type"], "online")
+            self.assertEqual(order["fulfillment"], "delivery")
+            self.assertEqual(order["customer_phone"], "9876543210")
+            self.assertEqual(order["delivery_address"], "12 Market Road")
+            self.assertEqual(order["payment_method"], "cod")
+            self.assertIsNone(order["customer_id"])
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            migrated.close()
+
+
+class EmptyMenuTest(unittest.TestCase):
+    """A brand-new database has no categories, no items and no sample images."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.old = (portal.DB_PATH, portal.UPLOAD_DIR)
+        cls.tmp = tempfile.mkdtemp()
+        portal.DB_PATH = os.path.join(cls.tmp, "empty.db")
+        portal.UPLOAD_DIR = os.path.join(cls.tmp, "uploads")
+        os.makedirs(portal.UPLOAD_DIR)
+        portal.init_db()
+        portal.app.config["TESTING"] = True
+
+    @classmethod
+    def tearDownClass(cls):
+        portal.DB_PATH, portal.UPLOAD_DIR = cls.old
+
+    def test_new_database_has_no_demo_food(self):
+        self.assertEqual(sql("SELECT COUNT(*) n FROM categories")[0]["n"], 0)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM items")[0]["n"], 0)
+
+    def test_customer_sees_empty_state_and_manager_gets_first_category_prompt(self):
+        c = portal.app.test_client()
+        page = c.get("/online").data.decode()
+        self.assertIn("No menu items available yet.", page)
+        self.assertNotIn("Add to Cart", page)
+        self.assertNotIn("Create your first category", page)
+        self.assertNotIn("/static/images/menu-", page.replace("menu-hero.jpg", ""))
+        admin = staff()
+        self.assertIn("Create your first category", admin.get("/online").data.decode())
+        menu = admin.get("/admin/menu").data.decode()
+        self.assertIn("Create your first category", menu)
+        self.assertIn("No menu items available yet.", menu)
+        self.assertEqual(admin.get("/admin/item/new").status_code, 200)
+
+    def test_empty_category_is_not_shown_to_customers(self):
+        admin = staff()
+        post_form(admin, "/admin/category", action="add", name="Only Category", emoji="🍽️")
+        self.assertIn("No menu items available yet.", portal.app.test_client().get("/online").data.decode())
+        sql("DELETE FROM categories")
+
+    def test_seed_file_creates_tables_only(self):
+        import seed_demo
+        seed_demo.main()
+        self.assertEqual(sql("SELECT COUNT(*) n FROM tables")[0]["n"], 8)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM categories")[0]["n"], 0)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM items")[0]["n"], 0)
+        self.assertEqual(sql("SELECT COUNT(*) n FROM orders")[0]["n"], 0)
+        sql("DELETE FROM tables")
+
+
+class CleanupScriptTest(unittest.TestCase):
+    def test_only_confirmed_demo_rows_are_removed(self):
+        import contextlib
+        import shutil
+        import cleanup_demo_menu as cleanup
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "old.db")
+        old_db = portal.DB_PATH
+        portal.DB_PATH = path
+        try:
+            portal.init_db()
+        finally:
+            portal.DB_PATH = old_db
+        con = sqlite3.connect(path)
+        con.executescript("""
+            INSERT INTO categories (id,name,emoji,sort) VALUES (1,'Starters','🥗',1),(2,'South India','🍽️',2),(3,'Drinks','🥤',3);
+            INSERT INTO items (category_id,name,description,price,veg,available,image) VALUES
+              (1,'Paneer Tikka','x',24900,1,1,NULL),            -- sample
+              (1,'My Own Starter','x',9900,1,1,NULL),           -- manager item inside a sample-named category
+              (2,'Idli','x',2000,1,1,NULL),                     -- manager category + item
+              (3,'Cold Coffee','x',12900,1,1,'abcdef0123456789abcd.jpg');   -- has a manager photo
+            INSERT INTO tables (name,token) VALUES ('Table 1','tok-1234567890');
+            INSERT INTO orders (public_id,number,table_id,status,subtotal,tax,total,created_at,updated_at)
+              VALUES ('p1',1,1,'placed',100,5,105,'2026-01-01 10:00:00','2026-01-01 10:00:00');
+            INSERT INTO order_items (order_id,item_id,name,price,qty) VALUES (1,1,'Paneer Tikka',24900,1);
+        """)
+        con.commit()
+        con.close()
+        old_path = cleanup.DB_PATH
+        cleanup.DB_PATH = path
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cleanup.main(apply=False)
+            self.assertEqual(sqlite3.connect(path).execute("SELECT COUNT(*) FROM items").fetchone()[0], 4)   # dry run
+            with contextlib.redirect_stdout(io.StringIO()):
+                cleanup.main(apply=True)
+        finally:
+            cleanup.DB_PATH = old_path
+        con = sqlite3.connect(path)
+        self.assertEqual(sorted(r[0] for r in con.execute("SELECT name FROM items")),
+                         ["Cold Coffee", "Idli", "My Own Starter"])
+        self.assertEqual(sorted(r[0] for r in con.execute("SELECT name FROM categories")),
+                         ["Drinks", "South India", "Starters"])      # non-empty ones stay
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM order_items").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM tables").fetchone()[0], 1)
+        self.assertTrue([f for f in os.listdir(tmp) if f.startswith("old.db.backup-")])
+        con.close()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

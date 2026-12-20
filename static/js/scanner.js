@@ -23,21 +23,61 @@
     openButton.focus();
   }
 
-  function openTableUrl(value) {
+  var linkInput = document.getElementById('qrLinkInput');
+  var linkError = document.getElementById('qrLinkError');
+  var linkForm = document.getElementById('qrLinkForm');
+  var checking = false;
+
+  function showLinkError(text) {
+    linkError.textContent = text;
+    linkError.hidden = false;
+    linkInput.classList.add('is-invalid');
+    linkInput.setAttribute('aria-invalid', 'true');
+  }
+
+  function clearLinkError() {
+    linkError.textContent = '';
+    linkError.hidden = true;
+    linkInput.classList.remove('is-invalid');
+    linkInput.removeAttribute('aria-invalid');
+  }
+
+  // Quick browser-side check; the server then confirms the table really exists and is active.
+  function localLinkError(value) {
+    if (!value) return 'Table QR link is required.';
     var target;
     try {
       target = new URL(value, window.location.origin);
     } catch (error) {
-      message.textContent = 'Enter a valid table QR link.';
-      return;
+      return 'Enter a valid table QR link.';
     }
-    var match = target.pathname.match(/^\/t\/([A-Za-z0-9_-]+)\/?$/);
-    if (target.origin !== window.location.origin || !match) {
-      message.textContent = 'That link is not a valid table QR for this restaurant.';
-      return;
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return 'Enter a valid table QR link.';
+    if (target.origin !== window.location.origin || !/^\/t\/[A-Za-z0-9_-]+\/?$/.test(target.pathname)) {
+      return 'That link is not a valid table QR for this restaurant.';
     }
-    stopCamera();
-    window.location.assign('/t/' + encodeURIComponent(match[1]));
+    return '';
+  }
+
+  var csrf = (document.querySelector('meta[name=csrf]') || {}).content || '';
+
+  // Resolves to an error message ('' when the link was valid and the page is opening).
+  function openTableUrl(value) {
+    var problem = localLinkError(value);
+    if (problem) return Promise.resolve(problem);
+    return fetch('/scan/validate', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ link: value })
+    }).then(function (response) {
+      return response.json().catch(function () { return { ok: false, error: 'Could not check this link. Please try again.' }; });
+    }).then(function (result) {
+      if (!result.ok) return result.error || 'Enter a valid table QR link.';
+      stopCamera();
+      window.location.assign(result.url);
+      return '';
+    }).catch(function () {
+      return 'Could not check this link. Check your connection and try again.';
+    });
   }
 
   async function scanFrame() {
@@ -46,8 +86,11 @@
       var codes = await detector.detect(video);
       if (!stream || dialog.hidden) return;
       if (codes.length && codes[0].rawValue) {
-        openTableUrl(codes[0].rawValue);
-        return;
+        var scanned = await openTableUrl(codes[0].rawValue.trim());
+        if (!scanned) return;                       // valid table: page is opening
+        message.textContent = scanned + ' Try again or paste the table QR link below.';
+        await new Promise(function (resolve) { setTimeout(resolve, 1500); });   // do not hammer the server
+        if (!stream || dialog.hidden) return;
       }
     } catch (error) {
       stopCamera();
@@ -94,9 +137,27 @@
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape' && !dialog.hidden) closeScanner();
   });
-  document.getElementById('qrLinkForm').addEventListener('submit', function (event) {
+  linkInput.addEventListener('input', clearLinkError);
+  linkForm.addEventListener('submit', function (event) {
     event.preventDefault();
-    openTableUrl(document.getElementById('qrLinkInput').value.trim());
+    if (checking) return;
+    var value = linkInput.value.trim();
+    linkInput.value = value;
+    var problem = localLinkError(value);
+    if (problem) {
+      showLinkError(problem);
+      linkInput.focus();
+      return;
+    }
+    clearLinkError();
+    checking = true;
+    openTableUrl(value).then(function (error) {
+      checking = false;
+      if (error) {
+        showLinkError(error);
+        linkInput.focus();
+      }
+    });
   });
   window.addEventListener('pagehide', stopCamera);
 })();

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}My orders{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
+{% block content %}
+<div class="headrow">
+  <div>
+    <p class="eyebrow">Customer account</p>
+    <h1>My orders</h1>
+  </div>
+  <a class="btn" href="{{ url_for('online_menu') }}">Order online</a>
+</div>
+
+{% if orders %}
+<div class="stack">
+  {% for order in orders %}
+  <article class="card">
+    <div class="headrow">
+      <div>
+        <h3>#{{ order.number }} · {{ order.order_location }}</h3>
+        <p class="muted small">
+          {% if order.order_type == 'online' %}Online · {{ order.fulfillment|title }}{% else %}Dine-in{% endif %}
+          · {{ order.created_at|when }}
+        </p>
+      </div>
+      <b>{{ order.total|inr }}</b>
+    </div>
+    <div class="cta">
+      <span class="pill">{{ CUSTOMER_LABEL.get(order.status, order.status|title) }}</span>
+      <a class="btn ghost" href="{{ url_for('order_status', pid=order.public_id) }}">Track order</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card center">
+  <h2>No orders yet</h2>
+  <p class="muted">Browse the menu and place your first online order.</p>
+  <a class="btn" href="{{ url_for('online_menu') }}">Explore menu</a>
+</div>
+{% endif %}
+{% endblock %}
