@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import wraps
+from urllib.parse import urlsplit
 
 import qrcode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
@@ -30,6 +31,10 @@ RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Mishti Cafe")
 TAX_PERCENT = Decimal(os.environ.get("TAX_PERCENT", "5"))  # GST %
 ORDER_LIMIT = int(os.environ.get("ORDER_LIMIT", "20"))      # orders / table / hour
 BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")       # used inside QR codes
+# Online orders always need a customer login. Set REQUIRE_LOGIN_TABLE_ORDERS=1 to also
+# require it for dine-in (table QR) orders.
+REQUIRE_LOGIN_TABLE_ORDERS = os.environ.get("REQUIRE_LOGIN_TABLE_ORDERS", "0") == "1"
+LOGIN_REQUIRED_MESSAGE = "Please login to your account before placing an order."
 IST = timezone(timedelta(hours=5, minutes=30))
 
 Image.MAX_IMAGE_PIXELS = 50_000_000
@@ -63,7 +68,8 @@ CREATE TABLE IF NOT EXISTS users (
   active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🍽️',
-  sort INTEGER NOT NULL DEFAULT 0);
+  sort INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT '', image TEXT,
+  active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER NOT NULL REFERENCES categories(id),
   name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL,
@@ -136,6 +142,13 @@ def init_db():
     db = sqlite3.connect(DB_PATH)
     db.execute("PRAGMA foreign_keys = OFF")
     db.executescript(SCHEMA)
+
+    # additive migration: category description / image / status (existing rows are kept as they are)
+    category_columns = {r[1] for r in db.execute("PRAGMA table_info(categories)")}
+    for column, ddl in (("description", "TEXT NOT NULL DEFAULT ''"), ("image", "TEXT"),
+                        ("active", "INTEGER NOT NULL DEFAULT 1")):
+        if column not in category_columns:
+            db.execute(f"ALTER TABLE categories ADD COLUMN {column} {ddl}")
 
     user_columns = {r[1] for r in db.execute("PRAGMA table_info(users)")}
     user_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
@@ -303,15 +316,46 @@ def calc_tax(subtotal):
     return int((Decimal(subtotal) * TAX_PERCENT / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "GIF"}
+IMAGE_ERROR = "That file is not a supported image. Upload a JPG, PNG, WEBP or GIF photo."
+_PHOTO_NAME = re.compile(r"[0-9a-f]{20}\.jpg")
+
+
 def save_photo(fs):
+    """Validate an uploaded image, re-encode it as JPEG and return the stored file name."""
     try:
-        img = ImageOps.exif_transpose(Image.open(fs.stream)).convert("RGB")
+        raw = Image.open(fs.stream)
+        if raw.format not in ALLOWED_IMAGE_FORMATS:
+            raise ValueError(IMAGE_ERROR)
+        img = ImageOps.exif_transpose(raw)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            img = img.convert("RGBA")
+            flat = Image.new("RGB", img.size, (255, 255, 255))   # transparent PNG -> white, not black
+            flat.paste(img, mask=img.getchannel("A"))
+            img = flat
+        else:
+            img = img.convert("RGB")
+    except ValueError:
+        raise
     except Exception:
-        raise ValueError("That file is not a valid image (use JPG or PNG).")
+        raise ValueError(IMAGE_ERROR)
     img.thumbnail((900, 900))
     name = f"{secrets.token_hex(10)}.jpg"
     img.save(os.path.join(UPLOAD_DIR, name), "JPEG", quality=82, optimize=True)
     return name
+
+
+def remove_photo_file(name):
+    """Delete an uploaded photo, but only if no item or category still points at it."""
+    if not name or not _PHOTO_NAME.fullmatch(name):
+        return
+    if get_db().execute("SELECT 1 FROM items WHERE image=? UNION ALL SELECT 1 FROM categories WHERE image=?",
+                        (name, name)).fetchone():
+        return
+    try:
+        os.remove(os.path.join(UPLOAD_DIR, name))
+    except OSError:
+        pass
 
 
 _hits = {}
@@ -326,6 +370,26 @@ def rate_limited(key):
     recent.append(t)
     _hits[key] = recent
     return False
+
+
+def current_customer():
+    """The signed-in, active customer account for this session, verified against the database.
+    Admin / staff / kitchen / waiter sessions never count as a customer."""
+    uid = session.get("uid")
+    if not uid or session.get("role") != "customer":
+        return None
+    return get_db().execute(
+        "SELECT id,full_name,phone FROM users WHERE id=? AND role='customer' AND active=1", (uid,)
+    ).fetchone()
+
+
+SAFE_NEXT = re.compile(r"/(?:online|t/[A-Za-z0-9_-]{8,128})(?:\?checkout=1)?")
+
+
+def safe_next(value):
+    """Only allow returning to the customer ordering pages (prevents open redirects)."""
+    value = (value or "").strip()
+    return value if SAFE_NEXT.fullmatch(value) else None
 
 
 def login_required(*roles):
@@ -384,7 +448,7 @@ def safe_back(default="kitchen"):
 # -------------------------------------------------------------- customer
 def catalogue():
     db = get_db()
-    cats = db.execute("SELECT * FROM categories ORDER BY sort, id").fetchall()
+    cats = db.execute("SELECT * FROM categories WHERE active=1 ORDER BY sort, id").fetchall()
     items = db.execute("SELECT * FROM items ORDER BY sort, name").fetchall()
     grouped = []
     for category in cats:
@@ -394,59 +458,103 @@ def catalogue():
     return grouped
 
 
-def menu_fallback_photo(category_name, item_name):
-    category = (category_name or "").casefold()
-    item = (item_name or "").casefold()
-
-    def contains(text, words):
-        return any(word in text for word in words)
-
-    if contains(item, ("dessert", "sweet", "cake", "brownie", "gulab", "ice cream")):
-        return "menu-desserts.jpg"
-    if contains(item, ("drink", "coffee", "juice", "soda", "lassi", "chaas")):
-        return "menu-drinks.jpg"
-    if contains(item, ("pizza", "pasta")):
-        return "menu-pizza.jpg"
-    if contains(item, ("burger",)):
-        return "menu-burger.jpg"
-    if contains(item, ("sandwich",)):
-        return "menu-sandwich.jpg"
-    if contains(item, ("naan", "roti", "bread", "rice", "biryani", "pulao")):
-        return "menu-rice.jpg"
-    if contains(category, ("dessert", "sweet")):
-        return "menu-desserts.jpg"
-    if contains(category, ("drink", "beverage")):
-        return "menu-drinks.jpg"
-    if contains(category, ("pizza", "pasta")):
-        return "menu-pizza.jpg"
-    if contains(category, ("burger",)):
-        return "menu-burger.jpg"
-    if contains(category, ("sandwich",)):
-        return "menu-sandwich.jpg"
-    if contains(category, ("bread", "rice")):
-        return "menu-rice.jpg"
-    if contains(category, ("starter", "snack", "appetizer")):
-        return "menu-starters.jpg"
-    return "menu-curry.jpg"
+def public_base():
+    return BASE_URL or request.url_root.rstrip("/")
 
 
-app.jinja_env.globals["menu_fallback_photo"] = menu_fallback_photo
+def qr_png_response(url):
+    img = qrcode.make(url, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=0)
+
+
+def active_table_by_token(token):
+    if not token:
+        return None
+    return get_db().execute("SELECT * FROM tables WHERE token=? AND active=1", (token,)).fetchone()
 
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    # The welcome QR is generated server-side. It opens the table's menu when the page is
+    # opened with a valid ?t=<table token>, otherwise it opens online ordering.
+    table = active_table_by_token(request.args.get("t", "").strip())
+    return render_template("index.html", qr_token=table["token"] if table else None,
+                           qr_table=table)
+
+
+@app.route("/welcome-qr.png")
+def welcome_qr():
+    token = request.args.get("t", "").strip()
+    if token:
+        if not active_table_by_token(token):
+            abort(404, "This table QR code is not valid.")
+        return qr_png_response(f"{public_base()}/t/{token}")
+    return qr_png_response(f"{public_base()}/online")
+
+
+SCAN_PATH = re.compile(r"/t/([A-Za-z0-9_-]{8,128})/?")
+
+
+def table_link_error(value):
+    """Return (token, None) for a supported table QR link, otherwise (None, message)."""
+    value = (value or "").strip()
+    if not value:
+        return None, "Table QR link is required."
+    if len(value) > 500 or re.search(r"\s", value):
+        return None, "Enter a valid table QR link."
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None, "Enter a valid table QR link."
+    if parts.scheme or parts.netloc:
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None, "Enter a valid table QR link."
+        hosts = {request.host.lower()}
+        if BASE_URL:
+            hosts.add(urlsplit(BASE_URL).netloc.lower())
+        if parts.netloc.lower() not in hosts:
+            return None, "That link is not a valid table QR for this restaurant."
+    match = SCAN_PATH.fullmatch(parts.path)
+    if not match:
+        return None, "That link is not a valid table QR for this restaurant."
+    if not active_table_by_token(match.group(1)):
+        return None, "This table QR code is not valid or is no longer active."
+    return match.group(1), None
+
+
+@app.route("/scan/validate", methods=["POST"])
+def scan_validate():
+    data = request.get_json(silent=True)
+    token, error = table_link_error(data.get("link") if isinstance(data, dict) else "")
+    if error:
+        return jsonify(ok=False, error=error), 400
+    return jsonify(ok=True, url=url_for("menu", token=token))
+
+
+def checkout_login_url(table=None):
+    back = f"/t/{table['token']}?checkout=1" if table else "/online?checkout=1"
+    return url_for("login", next=back)
+
+
+def menu_context(table):
+    customer = current_customer()
+    require_login = table is None or REQUIRE_LOGIN_TABLE_ORDERS
+    return dict(table=table, grouped=catalogue(), order_mode="dine_in" if table else "online",
+                customer=customer, require_login=require_login,
+                login_url=checkout_login_url(table))
 
 
 @app.route("/t/<token>")
 def menu(token):
-    table = get_table(token)
-    return render_template("menu.html", table=table, grouped=catalogue(), order_mode="dine_in")
+    return render_template("menu.html", **menu_context(get_table(token)))
 
 
 @app.route("/online")
 def online_menu():
-    return render_template("menu.html", table=None, grouped=catalogue(), order_mode="online")
+    return render_template("menu.html", **menu_context(None))
 
 
 def mobile_number_error(value):
@@ -468,6 +576,7 @@ def register():
         password = request.form.get("password", "")
         confirmation = request.form.get("confirm_password", "")
         phone_error = mobile_number_error(phone)
+        nxt = safe_next(request.form.get("next"))
         if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
             flash("Username must be 3–32 letters, numbers, dots, underscores or hyphens.", "error")
         elif not full_name:
@@ -491,9 +600,9 @@ def register():
             else:
                 session.clear()
                 session.update(uid=cur.lastrowid, full_name=full_name, role="customer")
-                return redirect(url_for("customer_dashboard"))
-        return render_template("register.html"), 400
-    return render_template("register.html")
+                return redirect(nxt or url_for("customer_dashboard"))
+        return render_template("register.html", next=nxt), 400
+    return render_template("register.html", next=safe_next(request.args.get("next")))
 
 
 @app.route("/customer")
@@ -510,6 +619,14 @@ def customer_dashboard():
 
 
 def create_order(order_type, table, data):
+    # Authentication is enforced here on the server (not just in the browser): this function is the
+    # only place orders are written, and both order routes go through it.
+    account = current_customer()
+    if account is None and (order_type == "online" or REQUIRE_LOGIN_TABLE_ORDERS):
+        flash(LOGIN_REQUIRED_MESSAGE, "info")
+        return {"ok": False, "error": LOGIN_REQUIRED_MESSAGE, "login_required": True,
+                "login_url": checkout_login_url(table)}, 401
+
     raw = data.get("items")
     if not isinstance(raw, list) or not raw or len(raw) > 40:
         return {"ok": False, "error": "Your cart is empty."}, 400
@@ -525,18 +642,12 @@ def create_order(order_type, table, data):
         wanted[iid] = min(20, wanted.get(iid, 0) + qty)
 
     db = get_db()
-    account = None
-    if session.get("role") == "customer":
-        account = db.execute(
-            "SELECT id,full_name,phone FROM users WHERE id=? AND role='customer' AND active=1",
-            (session.get("uid"),)
-        ).fetchone()
     customer_id = account["id"] if account else None
     name = str(data.get("name") or (account["full_name"] if account else "")).strip()[:60]
     phone, address = None, None
     fulfillment, payment_method = "table", None
     if order_type == "online":
-        phone = str(data.get("phone") or (account["phone"] if account else ""))
+        phone = str(data.get("phone") or (account["phone"] if account and account["phone"] else ""))
         fulfillment = str(data.get("fulfillment") or "")
         payment_method = str(data.get("payment_method") or "")
         address = str(data.get("address") or "").strip()[:300] or None
@@ -557,9 +668,12 @@ def create_order(order_type, table, data):
             return {"ok": False, "error": "Choose cash on delivery for a delivery order."}, 400
 
     q = ",".join("?" * len(wanted))
-    rows = {r["id"]: r for r in db.execute(f"SELECT * FROM items WHERE id IN ({q})", list(wanted))}
+    rows = {r["id"]: r for r in db.execute(
+        f"SELECT i.*, c.active AS category_active FROM items i JOIN categories c ON c.id=i.category_id "
+        f"WHERE i.id IN ({q})", list(wanted))}
     missing = [i for i in wanted if i not in rows]
-    gone = [rows[i]["name"] for i in wanted if i in rows and not rows[i]["available"]]
+    gone = [rows[i]["name"] for i in wanted
+            if i in rows and not (rows[i]["available"] and rows[i]["category_active"])]
     if missing or gone:
         msg = "Sorry, not available right now: " + ", ".join(gone) if gone else \
             "Some items were removed from the menu. Please refresh."
@@ -575,6 +689,22 @@ def create_order(order_type, table, data):
     subtotal = sum(rows[i]["price"] * n for i, n in wanted.items())   # prices come from DB only
     tax = calc_tax(subtotal)
     ts, pid = now(), secrets.token_urlsafe(9)
+
+    # Duplicate protection (double click, retry after a slow response): serialise writers, then
+    # return the order this customer just created if the same basket arrives again within seconds.
+    db.execute("BEGIN IMMEDIATE")
+    cutoff = (datetime.now(IST) - timedelta(seconds=15)).strftime("%Y-%m-%d %H:%M:%S")
+    basket = sorted(wanted.items())
+    for prev in db.execute(
+            "SELECT id,public_id,number FROM orders WHERE customer_id=? AND order_type=? "
+            "AND COALESCE(table_id,0)=? AND status!='cancelled' AND created_at>=? ORDER BY id DESC",
+            (customer_id, order_type, table["id"] if table else 0, cutoff)).fetchall():
+        prev_lines = sorted((r["item_id"], r["qty"]) for r in db.execute(
+            "SELECT item_id,qty FROM order_items WHERE order_id=?", (prev["id"],)))
+        if prev_lines == basket:
+            db.rollback()
+            return {"ok": True, "pid": prev["public_id"], "number": prev["number"], "duplicate": True,
+                    "url": url_for("order_status", pid=prev["public_id"])}, 200
     cur = db.execute(
         "INSERT INTO orders (public_id, number, table_id, customer_id, order_type, fulfillment, customer_name, customer_phone, "
         "delivery_address, note, status, payment_status, payment_method, subtotal, tax, total, created_at, updated_at) "
@@ -669,6 +799,7 @@ def uploaded(filename):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
+        nxt = safe_next(request.form.get("next"))
         user = get_db().execute("SELECT * FROM users WHERE username=?",
                                 (request.form.get("username", "").strip(),)).fetchone()
         login_type = request.form.get("login_type", "")
@@ -681,14 +812,18 @@ def login():
                 and check_password_hash(user["password_hash"], request.form.get("password", ""))):
             session.clear()
             session.update(uid=user["id"], full_name=user["full_name"], role=user["role"])
+            if user["role"] == "customer" and nxt:      # back to the pending checkout
+                return redirect(nxt)
             destination = {
                 "customer": "customer_dashboard", "admin": "admin_home",
                 "waiter": "floor",
             }.get(user["role"], "kitchen")
             return redirect(url_for(destination))
         flash("Wrong username, password, or account type.", "error")
-        return render_template("login.html", login_type=login_type), 401
-    return render_template("login.html", login_type="customer")
+        return render_template("login.html", login_type=login_type, next=nxt), 401
+    if request.args.get("reason") == "order":
+        flash(LOGIN_REQUIRED_MESSAGE, "info")
+    return render_template("login.html", login_type="customer", next=safe_next(request.args.get("next")))
 
 
 @app.route("/logout", methods=["POST"])
@@ -976,24 +1111,59 @@ def admin_menu():
 @login_required("admin")
 def admin_category():
     db = get_db()
-    action, cid = request.form.get("action"), request.form.get("id")
-    name = request.form.get("name", "").strip()[:40]
-    emoji = request.form.get("emoji", "").strip()[:4] or "🍽️"
+    f = request.form
+    action, cid = f.get("action"), f.get("id")
+    name = f.get("name", "").strip()[:40]
+    emoji = f.get("emoji", "").strip()[:4] or "🍽️"
+    description = f.get("description", "").strip()[:200]
+    photo = request.files.get("photo")
+    wants_photo = bool(photo and photo.filename)
+
+    def new_photo():
+        """(file name or None, error or None) for the uploaded category image."""
+        if not wants_photo:
+            return None, None
+        try:
+            return save_photo(photo), None
+        except ValueError as exc:
+            return None, str(exc)
+
     if action == "add":
         if not name:
             flash("Category name is required.", "error")
         else:
-            db.execute("INSERT INTO categories (name, emoji, sort) VALUES (?,?,"
-                       "(SELECT COALESCE(MAX(sort),0)+1 FROM categories))", (name, emoji))
-            flash("Category added.", "ok")
+            image, error = new_photo()
+            if error:
+                flash(error, "error")
+            else:
+                db.execute("INSERT INTO categories (name, emoji, description, image, active, sort) VALUES (?,?,?,?,?,"
+                           "(SELECT COALESCE(MAX(sort),0)+1 FROM categories))",
+                           (name, emoji, description, image, 0 if f.get("active") == "0" else 1))
+                flash("Category added.", "ok")
     elif action == "rename" and cid and name:
-        db.execute("UPDATE categories SET name=?, emoji=? WHERE id=?", (name, emoji, cid))
-        flash("Category updated.", "ok")
+        cat = db.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
+        if not cat:
+            abort(404, "Category not found.")
+        image, error = new_photo()
+        if error:
+            flash(error, "error")
+        else:
+            final = image or (None if f.get("remove_photo") == "1" else cat["image"])
+            active = cat["active"] if f.get("active") is None else (0 if f.get("active") == "0" else 1)
+            db.execute("UPDATE categories SET name=?, emoji=?, description=?, image=?, active=? WHERE id=?",
+                       (name, emoji, description, final, active, cid))
+            db.commit()
+            if final != cat["image"]:
+                remove_photo_file(cat["image"])
+            flash("Category updated.", "ok")
     elif action == "delete" and cid:
+        cat = db.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
         if db.execute("SELECT 1 FROM items WHERE category_id=?", (cid,)).fetchone():
             flash("Move or delete the items in this category first.", "error")
-        else:
+        elif cat:
             db.execute("DELETE FROM categories WHERE id=?", (cid,))
+            db.commit()
+            remove_photo_file(cat["image"])
             flash("Category deleted.", "ok")
     db.commit()
     return redirect(url_for("admin_menu"))
@@ -1015,7 +1185,11 @@ def read_item_form(existing=None):
         errors.append("Enter a valid price (for example 149 or 149.50).")
     if data["category_id"] is None:
         errors.append("Choose a category (add one first if the list is empty).")
+    # The image reference always belongs to this item: keep its own, replace it with the new upload,
+    # or clear it. Nothing is ever picked from a category name or a default.
     data["image"] = existing["image"] if existing else None
+    if existing and f.get("remove_photo") == "1":
+        data["image"] = None
     photo = request.files.get("photo")
     if photo and photo.filename and not errors:
         try:
@@ -1041,7 +1215,10 @@ def admin_item(iid=None):
         if errors:
             for e in errors:
                 flash(e, "error")
-            return render_template("admin_item.html", item=request.form, cats=cats, iid=iid, price_text=request.form.get("price", "")), 400
+            shown = request.form.to_dict()
+            shown["image"] = item["image"] if item else None
+            return render_template("admin_item.html", item=shown, cats=cats, iid=iid,
+                                   price_text=request.form.get("price", "")), 400
         if item:
             db.execute("UPDATE items SET category_id=?, name=?, description=?, price=?, veg=?, available=?, image=? "
                        "WHERE id=?", (data["category_id"], data["name"], data["description"], data["price"],
@@ -1051,9 +1228,11 @@ def admin_item(iid=None):
                        (data["category_id"], data["name"], data["description"], data["price"],
                         data["veg"], data["available"], data["image"]))
         db.commit()
+        if item and item["image"] != data["image"]:
+            remove_photo_file(item["image"])        # replaced / removed photo of THIS item only
         flash("Item saved.", "ok")
         return redirect(url_for("admin_menu"))
-    defaults = item or {"name": "", "description": "", "veg": 1, "available": 1, "category_id": None}
+    defaults = item or {"name": "", "description": "", "veg": 1, "available": 1, "category_id": None, "image": None}
     price_text = f"{item['price'] / 100:g}" if item else ""
     return render_template("admin_item.html", item=defaults, cats=cats, iid=iid, price_text=price_text)
 
@@ -1071,8 +1250,11 @@ def admin_item_toggle(iid):
 @login_required("admin")
 def admin_item_delete(iid):
     db = get_db()
+    item = db.execute("SELECT image FROM items WHERE id=?", (iid,)).fetchone()
     db.execute("DELETE FROM items WHERE id=?", (iid,))   # order history keeps its own name/price copy
     db.commit()
+    if item:
+        remove_photo_file(item["image"])                  # only if no other item/category uses that file
     flash("Item deleted.", "ok")
     return redirect(url_for("admin_menu"))
 
@@ -1115,11 +1297,7 @@ def admin_qr(tid):
     t = get_db().execute("SELECT * FROM tables WHERE id=?", (tid,)).fetchone()
     if not t:
         abort(404)
-    img = qrcode.make(table_url(t["token"]), box_size=10, border=2)
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    buf.seek(0)
-    return send_file(buf, mimetype="image/png", max_age=0)
+    return qr_png_response(table_url(t["token"]))
 
 
 @app.route("/admin/tables/print")

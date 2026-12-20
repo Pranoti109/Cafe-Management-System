@@ -1,20 +1,37 @@
 (function () {
-  var pid = document.body.dataset.pid;
-  var status = document.body.dataset.status;
-  var paid = document.body.dataset.paid === '1';
-  if (!pid || status === 'served' || status === 'cancelled') return;
+  var openButton = document.getElementById('openCancelOrder');
+  var dialog = document.getElementById('cancelOrderDialog');
+  var keepButton = document.getElementById('keepOrder');
+  var confirmButton = document.getElementById('confirmCancelOrder');
+  var cancelForm = document.getElementById('cancelOrderForm');
+  var refreshButton = document.getElementById('refreshStatus');
 
-  function tick() {
-    fetch('/o/' + encodeURIComponent(pid) + '/json', { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) {
-        if (!d) return;
-        if (d.status !== status || d.paid !== paid) {
-          if (d.status === 'ready' && navigator.vibrate) navigator.vibrate(200);
-          location.reload();
-        }
-      })
-      .catch(function () { /* offline: try again next tick */ });
+  function closeDialog() {
+    if (!dialog) return;
+    dialog.hidden = true;
+    document.body.classList.remove('confirm-open');
+    if (openButton) openButton.focus();
   }
-  setInterval(tick, 5000);
+
+  if (openButton && dialog && keepButton && confirmButton && cancelForm) {
+    openButton.addEventListener('click', function () {
+      dialog.hidden = false;
+      document.body.classList.add('confirm-open');
+      keepButton.focus();
+    });
+    keepButton.addEventListener('click', closeDialog);
+    confirmButton.addEventListener('click', function () {
+      cancelForm.submit();
+    });
+    dialog.addEventListener('click', function (event) {
+      if (event.target === dialog) closeDialog();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !dialog.hidden) closeDialog();
+    });
+  }
+
+  if (refreshButton) refreshButton.addEventListener('click', function () {
+    window.location.reload();
+  });
 })();

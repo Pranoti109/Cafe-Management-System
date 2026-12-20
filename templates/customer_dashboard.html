@@ -1,34 +1,41 @@
 {% extends "base.html" %}
 {% block title %}My orders{% endblock %}
+{% block mainclass %}narrowc{% endblock %}
 {% block content %}
-<div class="head">
+<div class="headrow">
   <div>
-    <h1>Welcome, {{ me }}</h1>
-    <p class="muted">Your Mishti Cafe orders and their latest status.</p>
+    <p class="eyebrow">Customer account</p>
+    <h1>My orders</h1>
   </div>
   <a class="btn" href="{{ url_for('online_menu') }}">Order online</a>
 </div>
 
-<section class="card">
-  <h2>Order history</h2>
-  <div class="tablewrap">
-    <table class="tbl">
-      <thead><tr><th>Order</th><th>Type</th><th>Placed</th><th>Status</th><th>Total</th><th></th></tr></thead>
-      <tbody>
-      {% for order in orders %}
-        <tr>
-          <td>#{{ order.number }}</td>
-          <td>{{ 'Dine in · ' ~ order.order_location if order.order_type == 'dine_in' else order.fulfillment|title }}</td>
-          <td>{{ order.created_at|when }}</td>
-          <td>{{ CUSTOMER_LABEL.get(order.status, order.status|title) }}</td>
-          <td>{{ order.total|inr }}</td>
-          <td><a href="{{ url_for('order_status', pid=order.public_id) }}">Track order</a></td>
-        </tr>
-      {% else %}
-        <tr><td colspan="6" class="center muted">No orders are linked to your account yet.</td></tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
+{% if orders %}
+<div class="stack">
+  {% for order in orders %}
+  <article class="card">
+    <div class="headrow">
+      <div>
+        <h3>#{{ order.number }} · {{ order.order_location }}</h3>
+        <p class="muted small">
+          {% if order.order_type == 'online' %}Online · {{ order.fulfillment|title }}{% else %}Dine-in{% endif %}
+          · {{ order.created_at|when }}
+        </p>
+      </div>
+      <b>{{ order.total|inr }}</b>
+    </div>
+    <div class="cta">
+      <span class="pill">{{ CUSTOMER_LABEL.get(order.status, order.status|title) }}</span>
+      <a class="btn ghost" href="{{ url_for('order_status', pid=order.public_id) }}">Track order</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card center">
+  <h2>No orders yet</h2>
+  <p class="muted">Browse the menu and place your first online order.</p>
+  <a class="btn" href="{{ url_for('online_menu') }}">Explore menu</a>
+</div>
+{% endif %}
 {% endblock %}

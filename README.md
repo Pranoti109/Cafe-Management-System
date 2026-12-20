@@ -3,7 +3,8 @@
 Customers can order at a table using its QR code or place an online pickup/delivery order.
 Customer accounts are optional and provide an order-history dashboard; registration is customer-only.
 Kitchen and service staff have separate role-based work areas, while managers administer the menu,
-tables, staff accounts, orders and recorded payments. No customer app or login is required to order.
+tables, staff accounts, orders and recorded payments. Dine-in table QR ordering needs no login; online
+orders require a customer login (browsing and filling the cart do not).
 
 **Stack:** Python, Flask, SQLite, Pillow, qrcode. No build step.
 
@@ -14,7 +15,7 @@ python -m venv venv
 # Windows PowerShell: .\venv\Scripts\Activate.ps1
 # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
-python seed_demo.py               # optional: sample menu, 8 tables, 3 orders (prints a table link)
+python seed_demo.py               # optional: creates 8 empty tables only (no menu, no sample food)
 python app.py                     # http://localhost:5000
 ```
 
@@ -63,7 +64,9 @@ Order online: pickup or delivery ->   Kitchen + service feed
 | `/customer` | customer | Account order history and tracking links |
 | `/t/<token>` | customer | Menu, cart, call waiter, ask bill (the QR opens this) |
 | `/online` | customer | Menu and checkout without a dine-in table |
-| `/online/order` | customer | Validated pickup/delivery order creation |
+| `/online/order` | signed-in customer | Validated pickup/delivery order creation (401 + login redirect otherwise) |
+| `/welcome-qr.png` | everyone | Real QR for the welcome page (`?t=<table token>` for a table) |
+| `/scan/validate` | everyone | Checks a pasted/scanned table QR link |
 | `/o/<id>` | customer | Live order status, cancel while still "New" |
 | `/kitchen` | kitchen, admin | Live dine-in and online order board |
 | `/floor` | waiter, admin | Ready orders, tables, waiter/bill calls |
@@ -77,7 +80,11 @@ Order online: pickup or delivery ->   Kitchen + service feed
 
 ## Set up your real restaurant
 
-1. Log in as `admin`, open **Menu**, add categories and dishes (or delete the demo ones). Uploaded dish photos take precedence over the bundled Unsplash category fallbacks.
+1. Log in as `admin`, open **Menu**, create your categories (name, description, image, visible/hidden) and dishes
+   (name, description, price, veg/non-veg, photo, availability). The menu is 100% manager-controlled: there is no
+   sample data, and a dish without a photo shows a neutral placeholder, never a stock food photo.
+   Coming from an older version that had the sample menu? Run `python cleanup_demo_menu.py` (dry run) and then
+   `python cleanup_demo_menu.py --apply` to remove only the confirmed sample rows (a backup is made first).
 2. Open **Tables**, add your tables, click **Print all QR codes** and stick one on each table.
 3. For QR codes that work on customers' phones, set the public address first, otherwise
    they point to `localhost`:
@@ -90,7 +97,7 @@ Order online: pickup or delivery ->   Kitchen + service feed
 6. The welcome page scanner uses the browser's `BarcodeDetector` API where supported.
    Customers can always use their phone camera to scan the printed per-table QR.
 
-Settings (environment variables): `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
+Settings (environment variables): `REQUIRE_LOGIN_TABLE_ORDERS` (set `1` to also require login for table QR orders), `RESTAURANT_NAME`, `TAX_PERCENT` (GST, default 5),
 `BASE_URL`, `SECRET_KEY`, `DB_PATH`, `UPLOAD_DIR`, `PORT`, `ORDER_LIMIT`.
 
 ## Built-in safety

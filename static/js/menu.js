@@ -4,6 +4,9 @@
   var orderMode = body.dataset.orderMode || 'dine_in';
   var online = orderMode === 'online';
   var taxPct = parseFloat(body.dataset.tax) || 0;
+  var requireLogin = body.dataset.requireLogin === '1';
+  var authed = body.dataset.authed === '1';
+  var loginUrl = body.dataset.loginUrl || '/login';
   var csrf = document.querySelector('meta[name=csrf]').content;
   var cartScope = online ? 'online' : token;
   var CART_KEY = 'cart:' + cartScope, ORD_KEY = 'orders:' + cartScope;
@@ -23,7 +26,7 @@
   var items = {};
   document.querySelectorAll('.item').forEach(function (el) {
     items[el.dataset.id] = {
-      el: el, name: el.dataset.name, price: parseInt(el.dataset.price, 10),
+      el: el, name: el.dataset.name, price: parseInt(el.dataset.price, 10), image: el.dataset.image || '',
       veg: el.dataset.veg === '1', off: el.classList.contains('off')
     };
   });
@@ -70,6 +73,14 @@
       var it = items[id];
       var row = document.createElement('div'); row.className = 'cline';
       var nm = document.createElement('div'); nm.className = 'cn';
+      var thumb = document.createElement('span'); thumb.className = 'cthumb';   // the item's own photo
+      var ph = document.createElement('span'); ph.className = 'photo-placeholder'; thumb.appendChild(ph);
+      if (it.image) {
+        var pic = document.createElement('img'); pic.src = it.image; pic.alt = '';
+        pic.addEventListener('error', function () { pic.remove(); });
+        thumb.appendChild(pic);
+      }
+      nm.appendChild(thumb);
       var dot = document.createElement('span'); dot.className = 'vd ' + (it.veg ? 'veg' : 'nonveg');
       nm.appendChild(dot); nm.appendChild(document.createTextNode(it.name));
       var st = document.createElement('div'); st.className = 'stepper2';
@@ -149,6 +160,10 @@
     if (placing) return;
     var lines = Object.keys(cart).map(function (id) { return { id: parseInt(id, 10), qty: cart[id] }; });
     if (!lines.length) return;
+    if (requireLogin && !authed) {          // not signed in: go to login, the cart stays saved in this browser
+      location.href = loginUrl;
+      return;
+    }
     if (online && window.MishtiForms && !window.MishtiForms.validate($('sheet'))) return;
     placing = true; var btn = $('placeOrder'), defaultLabel = btn.textContent;
     btn.textContent = 'Placing…'; btn.disabled = true; btn.classList.add('is-loading');
@@ -163,6 +178,10 @@
       endpoint = '/online/order';
     }
     post(endpoint, payload).then(function (res) {
+      if (res.login_required) {             // session expired or not a customer account
+        location.href = res.login_url || loginUrl;
+        return;
+      }
       if (res.ok) {
         var past = load(ORD_KEY, []);
         past.push({ pid: res.pid, no: res.number, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
@@ -210,6 +229,7 @@
   // ---- search + category and layout controls
   var activeCategory = 'all';
   function applyFilter() {
+    if (!$('search')) return;
     var q = $('search').value.trim().toLowerCase(), shown = 0;
     document.querySelectorAll('.cat').forEach(function (sec) {
       var selected = activeCategory === 'all' || sec.dataset.categoryId === activeCategory;
@@ -225,8 +245,8 @@
     if (noMatch) noMatch.hidden = shown !== 0;
     $('clearSearch').hidden = q.length === 0;
   }
-  $('search').addEventListener('input', applyFilter);
-  $('clearSearch').addEventListener('click', function () {
+  if ($('search')) $('search').addEventListener('input', applyFilter);
+  if ($('clearSearch')) $('clearSearch').addEventListener('click', function () {
     $('search').value = '';
     applyFilter();
     $('search').focus();
@@ -257,14 +277,18 @@
       });
     });
   });
-  document.querySelectorAll('.menu-photo').forEach(function (image) {
-    image.addEventListener('error', function () {
-      var fallback = image.dataset.fallback;
-      if (fallback && image.getAttribute('src') !== fallback) image.setAttribute('src', fallback);
-      else image.classList.add('photo-unavailable');
-    });
+  // A photo that fails to load simply shows the neutral placeholder; it is never swapped for another picture.
+  document.querySelectorAll('.menu-photo, .menu-cat-thumb img').forEach(function (image) {
+    image.addEventListener('error', function () { image.classList.add('photo-unavailable'); });
+    if (image.complete && image.naturalWidth === 0) image.classList.add('photo-unavailable');
   });
 
   render();
   applyFilter();
+
+  // Returning from login: reopen the cart so the customer can continue checkout.
+  if (/[?&]checkout=1(&|$)/.test(location.search)) {
+    if (authed && totals().count > 0) openSheet();
+    try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
+  }
 })();

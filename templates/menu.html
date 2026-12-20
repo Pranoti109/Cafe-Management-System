@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ table.name ~ ' menu' if table else 'Order online' }}{% endblock %}
-{% block bodyattrs %}data-token="{{ table.token if table else '' }}" data-tax="{{ TAX_PERCENT }}" data-order-mode="{{ order_mode }}" class="cust menu-page"{% endblock %}
+{% block bodyattrs %}data-token="{{ table.token if table else '' }}" data-tax="{{ TAX_PERCENT }}" data-order-mode="{{ order_mode }}" data-require-login="{{ 1 if require_login else 0 }}" data-authed="{{ 1 if customer else 0 }}" data-login-url="{{ login_url }}" class="cust menu-page"{% endblock %}
 {% block topbar %}{% endblock %}
 {% block mainclass %}menu-main{% endblock %}
 {% block content %}
@@ -39,6 +39,7 @@
 </section>
 
 <div class="menu-content">
+  {% if grouped %}
   <div class="menu-toolbar">
     <label class="menu-search" for="search">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -62,7 +63,6 @@
     </div>
   </div>
 
-  {% if grouped %}
   <nav class="menu-categories" id="cats" aria-label="Menu categories">
     <button type="button" class="menu-category is-active" data-category="all" aria-pressed="true">All Items</button>
     {% for c, its in grouped %}
@@ -74,23 +74,28 @@
     {% for c, its in grouped %}
     <section class="cat" id="cat{{ c.id }}" data-category-id="{{ c.id }}">
       <div class="menu-section-heading">
-        <div>
-          <p class="menu-section-kicker">MADE WITH CARE</p>
-          <h2>{{ c.name }}</h2>
+        <div class="menu-section-main">
+          <span class="menu-cat-thumb">
+            {% if c.image %}<img src="{{ url_for('uploaded', filename=c.image) }}" alt="{{ c.name }}" loading="lazy">{% else %}<span class="photo-placeholder" aria-hidden="true"></span>{% endif %}
+          </span>
+          <div>
+            <p class="menu-section-kicker">MADE WITH CARE</p>
+            <h2>{{ c.name }}</h2>
+            {% if c.description %}<p class="menu-section-desc">{{ c.description }}</p>{% endif %}
+          </div>
         </div>
         <span>{{ its|length }} {{ 'dish' if its|length == 1 else 'dishes' }}</span>
       </div>
       <div class="menu-item-grid">
         {% for i in its %}
-        {% set fallback_photo = menu_fallback_photo(c.name, i.name) %}
         <article class="item menu-item{{ ' off' if not i.available }}" id="item{{ i.id }}" data-id="{{ i.id }}"
                  data-name="{{ i.name }}" data-price="{{ i.price }}" data-veg="{{ i.veg }}"
+                 data-image="{{ url_for('uploaded', filename=i.image) if i.image else '' }}"
                  data-search="{{ (i.name ~ ' ' ~ i.description)|lower }}">
           <div class="menu-item-photo">
-            <img class="menu-photo" loading="lazy"
-                 src="{{ url_for('uploaded', filename=i.image) if i.image else url_for('static', filename='images/' ~ fallback_photo) }}"
-                 data-fallback="{{ url_for('static', filename='images/' ~ fallback_photo) }}"
-                 alt="{{ i.name }}">
+            {# exactly the photo saved for this item; no photo -> neutral placeholder, never another food image #}
+            <span class="photo-placeholder" aria-hidden="true"></span>
+            {% if i.image %}<img class="menu-photo" loading="lazy" src="{{ url_for('uploaded', filename=i.image) }}" alt="{{ i.name }}">{% endif %}
             {% if not i.available %}<span class="menu-sold-out">Sold out</span>{% endif %}
             <span class="menu-diet {{ 'is-veg' if i.veg else 'is-nonveg' }}">
               <span class="vd {{ 'veg' if i.veg else 'nonveg' }}" aria-hidden="true"></span>
@@ -123,8 +128,11 @@
   <p id="noMatch" class="menu-no-match" hidden>No dishes match your search.</p>
   {% else %}
   <div class="menu-empty">
-    <h2>Our menu is being refreshed</h2>
-    <p>Please check back shortly or ask our team for today's selection.</p>
+    <h2>No menu items available yet.</h2>
+    <p>Please check back soon, or ask our team for today's selection.</p>
+    {% if role == 'admin' %}
+    <a class="btn" href="{{ url_for('admin_menu') }}">Create your first category</a>
+    {% endif %}
   </div>
   {% endif %}
 </div>
@@ -142,12 +150,12 @@
       <div class="grand"><span>Total</span><b id="sTotal">₹0</b></div>
     </div>
     <label>Your name{% if table %} (optional){% endif %}
-      <input id="custName" maxlength="60" {% if not table %}required{% endif %}
+      <input id="custName" maxlength="60" value="{{ customer.full_name if customer else '' }}" {% if not table %}required{% endif %}
              placeholder="{{ 'So the waiter knows it is you' if table else 'Name for this order' }}">
     </label>
     {% if not table %}
     <label>Mobile number<input id="custPhone" name="phone" type="tel" maxlength="10" minlength="10" inputmode="numeric"
-      pattern="[0-9]{10}" autocomplete="tel-national" required placeholder="For order updates"></label>
+      pattern="[0-9]{10}" autocomplete="tel-national" value="{{ customer.phone if customer and customer.phone else '' }}" required placeholder="For order updates"></label>
     <label>Pickup or delivery
       <select id="fulfillment" required>
         <option value="pickup">Pickup</option>
@@ -173,4 +181,4 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/menu.js', v='mishti-menu-2') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/menu.js', v='mishti-menu-3') }}"></script>{% endblock %}

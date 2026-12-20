@@ -5,6 +5,9 @@
 <p><a href="{{ url_for('admin_menu') }}">← Back to menu</a></p>
 <div class="card">
   <h1>{{ 'Edit item' if iid else 'New item' }}</h1>
+  {% if not cats %}
+  <p class="muted">There are no categories yet. <a href="{{ url_for('admin_menu') }}">Create your first category</a> before adding food items.</p>
+  {% endif %}
   <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>Category
@@ -20,11 +23,19 @@
       <label class="chk"><input type="checkbox" name="veg" value="1" {{ 'checked' if item.veg|string == '1' }}> Vegetarian</label>
       <label class="chk"><input type="checkbox" name="available" value="1" {{ 'checked' if item.available|string == '1' }}> Available now</label>
     </div>
-    <label>Photo (optional)
-      <input type="file" name="photo" accept="image/*">
+    <label>{{ 'Replace photo' if item.image else 'Photo (optional)' }}
+      <input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif" data-preview="itemPreview">
     </label>
-    {% if item.image %}<img class="photo small" src="{{ url_for('uploaded', filename=item.image) }}" alt="Current photo">{% endif %}
-    <button class="btn full" type="submit">Save item</button>
+    <p class="muted small">JPG, PNG, WEBP or GIF. If the form shows an error, choose the photo again before saving.</p>
+    <img class="photo small is-hidden" id="itemPreview" alt="Selected photo preview">
+    {% if item.image %}
+    <div id="currentPhoto">
+      <img class="photo small" src="{{ url_for('uploaded', filename=item.image) }}" alt="Current photo of {{ item.name }}">
+      <label class="chk"><input type="checkbox" name="remove_photo" value="1"> Remove this photo</label>
+    </div>
+    {% endif %}
+    <button class="btn full" type="submit"{% if not cats %} disabled{% endif %}>Save item</button>
   </form>
 </div>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/preview.js', v='mishti-preview-1') }}"></script>{% endblock %}

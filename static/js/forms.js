@@ -117,13 +117,14 @@
     document.querySelectorAll('label').forEach(function (label) {
       var field = label.querySelector('input:not([type="hidden"]),select,textarea');
       var marker = label.querySelector(':scope > .required-mark');
-      if (field && field.required && !marker) {
+      if (!field) return;   // labels using for="" (e.g. Scan Me) carry their own static asterisk
+      if (field.required && !marker) {
         marker = document.createElement('span');
         marker.className = 'required-mark';
         marker.setAttribute('aria-hidden', 'true');
         marker.textContent = '*';
         label.insertBefore(marker, field);
-      } else if ((!field || !field.required) && marker) {
+      } else if (!field.required && marker) {
         marker.remove();
       }
     });
@@ -165,6 +166,7 @@
     });
     document.querySelectorAll('form').forEach(function (form) {
       form.noValidate = true;
+      if (form.hasAttribute('data-custom-validation')) return;   // e.g. Scan Me form (scanner.js)
       form.addEventListener('submit', function (event) {
         if (!validateFields(form)) event.preventDefault();
       });
@@ -206,6 +208,7 @@
 
   document.addEventListener('input', function (event) {
     var field = event.target;
+    if (field.closest && field.closest('[data-custom-validation]')) return;
     if (isMobileField(field)) {
       if (!/^[0-9]*$/.test(field.value) || field.value.length > 10) {
         field.value = field.dataset.lastValidMobile || '';
