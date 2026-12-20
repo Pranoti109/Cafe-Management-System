@@ -9,7 +9,9 @@
 <form method="post" class="card inlineform">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="add">
-  <input name="name" maxlength="30" placeholder="New table name (e.g. Table 9, Garden 2)" required>
+  <label class="inline-field-label">Table name
+    <input name="name" maxlength="30" placeholder="New table name (e.g. Table 9, Garden 2)" required>
+  </label>
   <button class="btn" type="submit">Add table</button>
 </form>
 

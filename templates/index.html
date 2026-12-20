@@ -3,13 +3,6 @@
 
 {% block title %}Welcome{% endblock %}
 
-{% block head %}
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
-{% endblock %}
-
 {% block bodyattrs %}class="welcome-page"{% endblock %}
 
 {% block mainclass %}welcome-main{% endblock %}
@@ -59,7 +52,7 @@
         and beautiful moments with your loved ones.
       </p>
       <div class="mw-actions">
-        <a class="mw-online-btn" href="{{ url_for('online_menu') }}">Order Online <span aria-hidden="true">→</span></a>
+        <a class="mw-online-btn mc-btn" href="{{ url_for('online_menu') }}">Order Online <span aria-hidden="true">→</span></a>
       </div>
     </div>
 
@@ -97,7 +90,7 @@
   <section class="mw-scanner-panel" role="dialog" aria-modal="true" aria-labelledby="scannerTitle">
     <div class="mw-scanner-heading">
       <div><p class="mw-scanner-eyebrow">Dine in</p><h2 id="scannerTitle">Scan your table QR</h2></div>
-      <button class="mw-scanner-close" type="button" id="scannerClose" aria-label="Close scanner">×</button>
+      <button class="mw-scanner-close mc-icon-btn" type="button" id="scannerClose" aria-label="Close scanner">×</button>
     </div>
     <p id="scannerMessage" class="mw-scanner-message" aria-live="polite">
       Allow camera access to scan your table's QR code.

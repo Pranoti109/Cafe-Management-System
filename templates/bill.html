@@ -35,7 +35,7 @@
   <form method="post" action="{{ url_for('bill_pay', table_id=table.id) }}" class="payform noprint">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>Payment method
-      <select name="method"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select>
+      <select name="method" required><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select>
     </label>
     <div class="cta">
       <button class="btn ghost" type="button" onclick="window.print()">🖨 Print</button>

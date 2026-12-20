@@ -102,7 +102,7 @@ class RestaurantTest(unittest.TestCase):
         self.assertIn(b"Login", welcome.data)
         self.assertIn(b"Register", welcome.data)
         self.assertIn(b"Order Online", welcome.data)
-        self.assertIn(b'class="mw-online-btn"', welcome.data)
+        self.assertIn(b"mw-online-btn", welcome.data)
         self.assertNotIn(b"mw-auth-order", welcome.data)
         self.assertIn(b"Taste of Togetherness", welcome.data)
         page = c.get(f"/t/{self.token}")
